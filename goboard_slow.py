@@ -9,6 +9,10 @@ PLAYER_TIME_LIMIT = 40 * 60
 # 兼容旧名字（仅保留引用，避免外部代码导入失败）
 GAME_TIME_LIMIT = PLAYER_TIME_LIMIT
 
+# 胜负规则常量
+WHITE_CAPTURES_TO_WIN = 11     # 黑方吃掉 11 颗白子 → 黑胜
+NO_CAPTURE_PLY_LIMIT = 100     # 连续 100 手（双方各算一手）黑方无吃子，且黑方仍可走子 → 黑胜
+
 # 定义棋盘合法点集合 (9行 x 5列)
 VALID_POINTS = set()
 for r in range(9):
@@ -119,6 +123,10 @@ class Board:
         self.white_reserve = 16
         # 规则 7：黑棋累计吃掉的白子数量
         self.white_captured = 0
+        # 胜负规则：从上一次黑方吃子至今经过的手数（双方每走一手加 1，黑方吃子清零）
+        self.no_capture_plies = 0
+        # 真实对局中每个局面出现的次数，供 AI 判断"是否在来回交换"
+        self.state_counts = {self.position_key(): 1}
 
         # 规则：黑白双方各自 40 分钟，只在轮到自己走棋时计时，超时判负
         self.times = {Player.black: float(PLAYER_TIME_LIMIT),
@@ -168,6 +176,7 @@ class Board:
         # 落子前先把行棋方这一手用掉的时间结算进它的剩余时间
         self._settle_clock()
 
+        captured = False
         if move.is_placement:
             # 规则 5：白方从旁边的预备白子中拿 1 颗放到交叉点上
             self.grid[move.place.row][move.place.col] = Player.white
@@ -191,8 +200,36 @@ class Board:
                 if self.grid[mid_r][mid_c] == Player.white:
                     self.grid[mid_r][mid_c] = None
                     self.white_captured += 1
+                    captured = True
+
+        # 无吃子计数：黑方吃子则清零，否则累加
+        if captured:
+            self.no_capture_plies = 0
+        else:
+            self.no_capture_plies += 1
 
         self.current_player = self.current_player.other
+
+        # 白方预备子已用完且盘上白子无子可动时，跳过白方这一手（不判负，黑方继续走）
+        if (self.current_player == Player.white
+                and self.white_reserve == 0
+                and not self.get_legal_moves(Player.white)):
+            self.current_player = Player.black
+
+        # 记录局面出现次数（供 AI 识别重复/循环）
+        if not hasattr(self, 'state_counts'):
+            self.state_counts = {}
+        k = self.position_key()
+        self.state_counts[k] = self.state_counts.get(k, 0) + 1
+
+    def position_key(self):
+        """局面指纹：盘面 + 行棋方 + 预备子 + 吃子数 + 无吃子手数。"""
+        return (tuple(tuple(row) for row in self.grid), self.current_player,
+                self.white_reserve, self.white_captured, self.no_capture_plies)
+
+    def repeat_count(self, key):
+        """该局面在本局中出现过多少次。"""
+        return getattr(self, 'state_counts', {}).get(key, 0)
 
     # ================= 计时（黑白各自独立 40 分钟） =================
     def _settle_clock(self):
@@ -240,21 +277,33 @@ class Board:
         """是否有任意一方的 40 分钟走子时间已经用尽。"""
         return self.timeout_loser() is not None
 
-    def is_game_over(self):
-        # 规则：哪一方自己的 40 分钟走子时间先用尽 → 该方超时判负
-        if self.is_timeout():
+    def is_game_over(self, current_legal=None, check_clock=True):
+        """判断胜负。返回 (是否结束, 赢家)。
+
+        胜负规则：
+        - 白胜：黑方无任何合法走法（既不能跳吃也不能移动）。
+        - 黑胜：黑方吃掉 11 颗白子。
+        - 黑胜：连续 100 手黑方无吃子，且黑方仍有合法走法（白方未能困住黑方）。
+        - 超时：哪一方自己的 40 分钟先用尽，该方判负。
+
+        current_legal: 可选，传入当前行棋方的合法走法，避免重复计算（搜索中使用）。
+        check_clock: 搜索/模拟中可设为 False，不按真实时间判超时。
+        """
+        if check_clock and self.is_timeout():
             loser = self.timeout_loser() or self.current_player
             return True, loser.other
 
-        # 规则 7：黑棋吃掉 11 颗白子，黑胜
-        if self.white_captured >= 11:
+        if self.white_captured >= WHITE_CAPTURES_TO_WIN:
             return True, Player.black
 
-        # 规则 7：当前行棋方无任何合法动作
-        #  - 黑方被困住，既不能跳吃白棋也不能移动 -> 白胜
-        #  - 白方布置完毕后无子可动（无法困住黑棋） -> 黑胜
-        if not self.get_legal_moves(self.current_player):
-            return True, self.current_player.other
+        if self.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
+            return True, Player.black
+
+        if self.current_player == Player.black:
+            if current_legal is None:
+                current_legal = self.get_legal_moves(Player.black)
+            if not current_legal:
+                return True, Player.white
 
         return False, None
 
@@ -264,6 +313,8 @@ class Board:
         new_board.current_player = self.current_player
         new_board.white_reserve = self.white_reserve
         new_board.white_captured = self.white_captured
+        new_board.no_capture_plies = self.no_capture_plies
+        new_board.state_counts = dict(getattr(self, 'state_counts', {}))
         # 保持与原始对局相同的计时状态（搜索克隆不重置双方用时）
         new_board.copy_clock_from(self)
         return new_board
