@@ -1,4 +1,5 @@
 # gui.py
+import os
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -7,6 +8,9 @@ from gotypes import Player, Point, Move
 from goboard_slow import Board, VALID_POINTS, PLAYER_TIME_LIMIT
 from agent import select_move
 from sgf import SGFGame, result_for_winner
+
+# 棋谱统一保存目录：工程根目录下的 cleanqipu
+RECORD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cleanqipu')
 
 
 class KingdomGUI:
@@ -212,15 +216,16 @@ class KingdomGUI:
             turn_text = (f"复盘模式: 第 {self.replay_index + 1} / {total} 步"
                          if total else "复盘模式: 初始局面")
             info_text = ""
-        elif self.board.current_player == Player.black:
-            turn_text = "黑方(国王) 行棋"
-            info_text = f"已吃白子: {self.board.white_captured} / 11"
-        elif self.board.white_reserve > 0:
-            turn_text = "白方(大臣) 布置阶段"
-            info_text = f"预备白子: {self.board.white_reserve} / 16"
         else:
-            turn_text = "白方(大臣) 行棋"
-            info_text = ""
+            if self.board.current_player == Player.black:
+                turn_text = "黑方(国王) 行棋"
+            elif self.board.white_reserve > 0:
+                turn_text = "白方(大臣) 布置阶段"
+            else:
+                turn_text = "白方(大臣) 行棋"
+            # 无论谁在走棋，都同时显示已吃白子数与预备白子数
+            info_text = (f"已吃白子: {self.board.white_captured} / 11"
+                         f"    预备白子: {self.board.white_reserve} / 16")
         self.canvas.create_text(self.CENTER_X, 52, text=turn_text,
                                 font=("Microsoft YaHei", 15, "bold"),
                                 fill=self.BORDER_COLOR)
@@ -400,7 +405,7 @@ class KingdomGUI:
         elif winner is None:
             messagebox.showinfo("游戏结束", "游戏结束！双方均未获胜，判为平局。")
         else:
-            messagebox.showinfo("游戏结束", f"游戏结束！赢家是: {winner_name}")
+            messagebox.showinfo("游戏结束", f"游戏结束！赢家是: {winner_name}" + ("" if winner == Player.white or self.board.white_captured >= 11 else "\n（连续100手黑方无吃子，白方未能困住黑方，判黑胜）"))
 
     def reset_game(self):
         self._ai_generation += 1
@@ -550,10 +555,30 @@ class KingdomGUI:
         self.btn_next.config(state=next_state)
         self.btn_exit_replay.config(state=exit_state)
 
+    @staticmethod
+    def next_record_name():
+        """按 cleanqipu 里已有的 NNN.sgf 自动算下一个编号。"""
+        used = []
+        try:
+            for name in os.listdir(RECORD_DIR):
+                if name.lower().endswith('.sgf') and name[:3].isdigit():
+                    used.append(int(name[:3]))
+        except OSError:
+            pass
+        return f'{(max(used) + 1) if used else 1:03d}.sgf'
+
     def save_sgf(self):
-        """把当前棋谱保存为 .sgf 文件。"""
+        """把当前棋谱保存到 cleanqipu 目录（默认按编号命名）。"""
+        try:
+            os.makedirs(RECORD_DIR, exist_ok=True)
+        except OSError as exc:
+            messagebox.showerror("保存失败", f"无法创建目录：\n{RECORD_DIR}\n{exc}")
+            return
         path = filedialog.asksaveasfilename(
-            title="保存 SGF 棋谱", defaultextension=".sgf",
+            title="保存 SGF 棋谱（默认存入 cleanqipu）",
+            defaultextension=".sgf",
+            initialdir=RECORD_DIR,
+            initialfile=self.next_record_name(),
             filetypes=[("SGF 棋谱", "*.sgf"), ("文本文件", "*.txt"),
                        ("所有文件", "*.*")])
         if not path:

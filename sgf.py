@@ -56,7 +56,7 @@ def result_for_winner(winner, board, reason=None) -> str:
     if reason == 'timeout':
         return side + '+T'
     if winner == Player.black:
-        return 'B+11' if board.white_captured >= 11 else 'B+Block'
+        return 'B+11' if board.white_captured >= 11 else 'B+100'
     return 'W+Block'
 
 
