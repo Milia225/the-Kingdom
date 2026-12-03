@@ -39,11 +39,14 @@ from gotypes import Player
 from goboard_slow import (Board, WHITE_CAPTURES_TO_WIN,
                           NO_CAPTURE_PLY_LIMIT)
 from agent import select_move
+from ai_advanced import advanced_select_move_depth
 from matchconfig import MatchConfig, SideConfig, DEEP_SEARCH, MCTS
 from sgf import SGFGame
 
 LEVELS = ('beginner', 'advanced', 'mcts')
 MATRIX_LEVELS = ('advanced', 'mcts')
+RULER_LEVEL = 'advanced'
+RULER_DEPTH = 3
 
 
 def _wilson_interval(wins, n, z=1.96):
@@ -97,12 +100,11 @@ def _sgf_result(result):
     return 'W+Block'
 
 
-def _save_sgf(save_dir, stamp, index, black_level, white_level,
-              result, time_limit, seed):
-    """把一局棋保存为 SGF，返回文件名。"""
+def _save_sgf_named(save_dir, stamp, index, black_label, white_label,
+                    black_config, white_config, result, note=''):
+    """把一局棋保存为 SGF，返回文件名。标签与对局配置分开传入。"""
     os.makedirs(save_dir, exist_ok=True)
-    config = MatchConfig(black=_side_config(black_level),
-                         white=_side_config(white_level))
+    config = MatchConfig(black=black_config, white=white_config)
     record = SGFGame.new_game(config)
     for player, move in result['moves']:
         record.add_move(player, move)
@@ -111,14 +113,14 @@ def _save_sgf(save_dir, stamp, index, black_level, white_level,
     winner = result['winner'] or (
         'draw' if result['reason'] == 'repetition_draw' else 'unfinished')
     record.metadata['EV'] = ['AI 棋力评估自动对弈']
-    record.metadata['GC'] = [
-        f"自动对弈 黑={black_level} 白={white_level} 胜者={winner} "
-        f"手数={result['plies']} 结束={result['reason']} "
-        f"每步限时={time_limit}s 种子={seed}"
-    ]
+    gc = (f"自动对弈 黑={black_label} 白={white_label} 胜者={winner} "
+          f"手数={result['plies']} 结束={result['reason']}")
+    if note:
+        gc += f' {note}'
+    record.metadata['GC'] = [gc]
 
     tag = winner if winner in ('black', 'white') else result['reason']
-    filename = (f"{stamp}_{index:03d}_{black_level}_vs_{white_level}"
+    filename = (f"{stamp}_{index:03d}_{black_label}_vs_{white_label}"
                 f"_{tag}.sgf")
     record.metadata['GN'] = [filename[:-4]]
     path = os.path.join(save_dir, filename)
@@ -127,14 +129,39 @@ def _save_sgf(save_dir, stamp, index, black_level, white_level,
     return filename
 
 
-def play_one(black_level, white_level, time_limit, max_plies, seed=None):
-    """下一整局，返回一局的统计字典。"""
+def _save_sgf(save_dir, stamp, index, black_level, white_level,
+              result, time_limit, seed):
+    """普通对局：双方都是等级代号。"""
+    return _save_sgf_named(
+        save_dir, stamp, index, black_level, white_level,
+        _side_config(black_level), _side_config(white_level), result,
+        note=f'每步限时={time_limit}s 种子={seed}')
+
+
+def _make_selector(level, time_limit):
+    """把等级代号包装成 (board, player) -> Move 的选择函数。"""
+    return lambda board, player: select_move(
+        board, player, level, time_limit=time_limit)
+
+
+def _ruler_selector(depth=RULER_DEPTH):
+    """固定尺子：advanced，固定深度搜索，不用时间截断。"""
+    return lambda board, player: advanced_select_move_depth(
+        board, player, depth)
+
+
+def play_one(black_selector, white_selector, max_plies, seed=None):
+    """下一整局，返回一局的统计字典。
+
+    black_selector / white_selector 都是 (board, player) -> Move 的函数，
+    这样同一套对局循环既能跑普通 AI，也能跑固定深度的“尺子”。
+    """
     if seed is not None:
         random.seed(seed)
 
     board = Board(time_limits={Player.black: 10 ** 9, Player.white: 10 ** 9},
                   move_limits={Player.black: 0, Player.white: 0})
-    levels = {Player.black: black_level, Player.white: white_level}
+    selectors = {Player.black: black_selector, Player.white: white_selector}
     start = time.time()
     plies = 0
     winner = None
@@ -152,7 +179,7 @@ def play_one(black_level, white_level, time_limit, max_plies, seed=None):
             winner = player.other
             break
 
-        move = select_move(board, player, levels[player], time_limit=time_limit)
+        move = selectors[player](board, player)
         if move is None:
             winner = player.other
             break
@@ -222,7 +249,9 @@ def run(black_level, white_level, games, time_limit, max_plies,
             b_level, w_level = black_level, white_level
 
         seed = None if base_seed is None else base_seed + i
-        result = play_one(b_level, w_level, time_limit, max_plies, seed)
+        result = play_one(_make_selector(b_level, time_limit),
+                          _make_selector(w_level, time_limit),
+                          max_plies, seed)
         winner = result['winner']
         if winner is None:
             label = '和棋' if result['reason'] == 'repetition_draw' else '未决'
@@ -294,8 +323,7 @@ def run(black_level, white_level, games, time_limit, max_plies,
         'by_side': {
             key: {
                 **entry,
-                **_rate(entry['wins'],
-                       entry['wins'] + entry['losses'] + entry['draws']),
+                **_rate(entry['wins'], entry['wins'] + entry['losses']),
             }
             for key, entry in by_side.items()
         },
@@ -366,8 +394,7 @@ def _aggregate_by_ai(results):
             for field in ('wins', 'losses', 'draws', 'unfinished'):
                 entry[field] += item[field]
     for entry in agg.values():
-        entry.update(_rate(entry['wins'],
-                           entry['wins'] + entry['losses'] + entry['draws']))
+        entry.update(_rate(entry['wins'], entry['wins'] + entry['losses']))
     return agg
 
 
@@ -437,7 +464,7 @@ def _print_matrix(summary):
                 wins += item['wins']
                 losses += item['losses']
                 draws += item['draws']
-        total = wins + losses + draws
+        total = wins + losses
         lo, hi = _wilson_interval(wins, total)
         print(f"  {level:<9} 合计：胜 {wins:>3} / 负 {losses:>3}"
               f" / 和 {draws:>2}    胜率 {wins / total * 100 if total else 0:6.2f}%"
@@ -446,6 +473,175 @@ def _print_matrix(summary):
     if summary.get('sgf_dir'):
         print(f"\n棋谱与 CSV 已保存到：{summary['sgf_dir']}")
     print('=' * 70)
+
+
+def _play_ruler_round(contender, contender_color, games, time_limit,
+                      ruler_depth, max_plies, save_dir, stamp, base_seed):
+    """让一个被测 AI 在固定颜色下与尺子打若干局。"""
+    contender_sel = _make_selector(contender, time_limit)
+    ruler_sel = _ruler_selector(ruler_depth)
+    if contender_color == 'white':
+        black_sel, white_sel = ruler_sel, contender_sel
+        black_label, white_label = 'ruler', contender
+        black_cfg = _side_config(RULER_LEVEL)
+        white_cfg = _side_config(contender)
+    else:
+        black_sel, white_sel = contender_sel, ruler_sel
+        black_label, white_label = contender, 'ruler'
+        black_cfg = _side_config(contender)
+        white_cfg = _side_config(RULER_LEVEL)
+
+    wins = losses = draws = unfinished = 0
+    rows = []
+    color_cn = '白' if contender_color == 'white' else '黑'
+    ruler_cn = '黑' if contender_color == 'white' else '白'
+
+    for i in range(games):
+        seed = None if base_seed is None else base_seed + i
+        result = play_one(black_sel, white_sel, max_plies, seed)
+        winner = result['winner']
+        if winner is None:
+            if result['reason'] == 'repetition_draw':
+                draws += 1
+            else:
+                unfinished += 1
+        elif winner == contender_color:
+            wins += 1
+        else:
+            losses += 1
+
+        sgf = None
+        if save_dir:
+            note = (f'尺子={RULER_LEVEL} 深度={ruler_depth} '
+                    f'每步限时={time_limit}s 种子={seed}')
+            sgf = _save_sgf_named(
+                save_dir, stamp, i + 1, black_label, white_label,
+                black_cfg, white_cfg, result, note)
+        if winner is None:
+            label = '和棋' if result['reason'] == 'repetition_draw' else '未决'
+        else:
+            label = winner
+        rows.append({
+            'game': i + 1,
+            'round': 'white' if contender_color == 'white' else 'black',
+            'black_ai': black_label,
+            'white_ai': white_label,
+            'winner': winner or ('draw' if result['reason'] == 'repetition_draw'
+                                 else 'unfinished'),
+            'plies': result['plies'],
+            'seconds': round(result['seconds'], 3),
+            'captured': result['captured'],
+            'reason': result['reason'],
+            'sgf': sgf,
+        })
+        print(f"  第 {i + 1:>3}/{games} 局：{contender} 执{color_cn} "
+              f"vs 尺子执{ruler_cn}  胜者={label} "
+              f"手数={result['plies']} 用时={result['seconds']:.1f}s "
+              f"结束={result['reason']}" + (f" 棋谱={sgf}" if sgf else ""))
+
+    total = wins + losses + draws
+    return {
+        'contender': contender,
+        'contender_color': contender_color,
+        'contender_wins': wins,
+        'contender_losses': losses,
+        'draws': draws,
+        'unfinished': unfinished,
+        'games': rows,
+        'rate': _rate(wins, wins + losses),
+        'draw_rate': draws / total if total else 0.0,
+    }
+
+
+def run_ruler(contenders, games, time_limit, ruler_depth, max_plies,
+              save_dir=None, base_seed=None):
+    """固定尺子评估：每个被测 AI 各打执白、执黑两轮。"""
+    stamp = time.strftime('%Y%m%d_%H%M%S')
+    results = []
+    for contender in contenders:
+        print(f"\n=== 被测 AI：{contender} ===")
+        white = _play_ruler_round(
+            contender, 'white', games, time_limit, ruler_depth, max_plies,
+            save_dir, stamp, base_seed)
+        black = _play_ruler_round(
+            contender, 'black', games, time_limit, ruler_depth, max_plies,
+            save_dir, stamp, base_seed)
+        expected = (white['rate']['rate'] + black['rate']['rate']) / 2
+        results.append({
+            'contender': contender,
+            'white': white,
+            'black': black,
+            'expected_score': expected,
+            'draw_rate': ((white['draws'] + black['draws']) / (2 * games)
+                          if games else 0.0),
+        })
+
+    summary = {
+        'config': {
+            'mode': 'ruler',
+            'ruler': RULER_LEVEL,
+            'ruler_depth': ruler_depth,
+            'games_per_round': games,
+            'time_limit': time_limit,
+            'max_plies': max_plies,
+            'seed': base_seed,
+        },
+        'contenders': results,
+        'sgf_dir': save_dir,
+        'stamp': stamp,
+    }
+
+    if save_dir:
+        for item in results:
+            rows = []
+            for color in ('white', 'black'):
+                rows.extend(item[color]['games'])
+            csv_path = os.path.join(
+                save_dir, f"ruler_{item['contender']}.csv")
+            with open(csv_path, 'w', encoding='utf-8-sig', newline='') as fh:
+                writer = csv.DictWriter(fh, fieldnames=[
+                    'round', 'game', 'black_ai', 'white_ai', 'winner',
+                    'plies', 'seconds', 'captured', 'reason', 'sgf',
+                ])
+                writer.writeheader()
+                writer.writerows(rows)
+            item['csv'] = csv_path
+    return summary
+
+
+def _print_ruler(summary):
+    cfg = summary['config']
+    print('\n' + '=' * 78)
+    print('固定尺子棋力表')
+    print('=' * 78)
+    print(f"尺子：{cfg['ruler']}（固定深度 {cfg['ruler_depth']}）   "
+          f"每轮 {cfg['games_per_round']} 局   "
+          f"被测 AI 每步限时 {cfg['time_limit']}s")
+    print()
+    print(f"{'AI':<10}{'执白胜率':>12}{'胜/负/和':>14}"
+          f"{'执黑胜率':>12}{'胜/负/和':>14}{'期望得分':>10}{'和棋率':>10}")
+    for item in summary['contenders']:
+        white, black = item['white'], item['black']
+        print(f"{item['contender']:<10}"
+              f"{white['rate']['rate'] * 100:>11.2f}%"
+              f"{white['contender_wins']:>6}/{white['contender_losses']}"
+              f"/{white['draws']:<4}"
+              f"{black['rate']['rate'] * 100:>11.2f}%"
+              f"{black['contender_wins']:>6}/{black['contender_losses']}"
+              f"/{black['draws']:<4}"
+              f"{item['expected_score'] * 100:>9.2f}%"
+              f"{item['draw_rate'] * 100:>9.2f}%")
+    print()
+    print('读法：')
+    print('  · 执白胜率 = 被测 AI 执白 vs 尺子执黑；'
+          '执黑胜率 = 被测 AI 执黑 vs 尺子执白。')
+    print('  · 两列胜率的分母都是已分胜负局，和棋单独看最后一列。')
+    print('  · 执白一列通常更能分辨棋力；'
+          '执黑一列受黑方角色优势影响，容易饱和。')
+    print('  · 期望得分 = (执白胜率 + 执黑胜率) / 2，可粗略比较综合水平。')
+    if summary.get('sgf_dir'):
+        print(f"\n棋谱与 CSV 已保存到：{summary['sgf_dir']}")
+    print('=' * 78)
 
 
 def _write_json(path, data):
@@ -467,27 +663,67 @@ def main(argv=None):
                         help='黑方 AI 等级（默认 advanced）')
     parser.add_argument('--white', default='advanced', choices=LEVELS,
                         help='白方 AI 等级（默认 advanced）')
-    parser.add_argument('--games', type=int, default=20,
-                        help='对局数（默认 20；--matrix 时为每种组合的局数）')
-    parser.add_argument('--time-limit', type=float, default=0.2,
-                        help='每步思考秒数（默认 0.2，仅 advanced/mcts 生效）')
+    parser.add_argument('--games', type=int, default=None,
+                        help='对局数（默认：ruler 150，其他 20；'
+                             '--matrix 时为每种组合的局数）')
+    parser.add_argument('--time-limit', type=float, default=None,
+                        help='被测 AI 每步思考秒数（默认：ruler 1.0，其他 0.2）')
     parser.add_argument('--max-plies', type=int, default=2000,
                         help='单局最大手数保护（默认 2000）')
     parser.add_argument('--swap', action='store_true',
                         help='每局交换黑白双方，消除执子偏差')
     parser.add_argument('--matrix', action='store_true',
                         help='自动跑 advanced/MCTS 的全部 4 种黑白组合')
+    parser.add_argument('--ruler', action='store_true',
+                        help='固定尺子模式：每个 AI 分别执白/执黑挑战同一尺子')
+    parser.add_argument('--contenders', default='advanced,mcts',
+                        help='--ruler 模式下的被测 AI，逗号分隔'
+                             '（默认 advanced,mcts）')
+    parser.add_argument('--ruler-depth', type=int, default=RULER_DEPTH,
+                        help=f'尺子 advanced 的固定搜索深度'
+                             f'（默认 {RULER_DEPTH}）')
     parser.add_argument('--save-sgf', default=None, metavar='DIR',
-                        help='保存每局 SGF 与 games_*.csv 的目录；'
-                             '--matrix 下默认 cleanqipu/ai_eval')
+                        help='保存每局 SGF 与 CSV 的目录；'
+                             '--matrix/--ruler 下有默认目录')
     parser.add_argument('--seed', type=int, default=None,
                         help='随机种子，便于复现')
     parser.add_argument('--json', default=None,
                         help='把结果写入 JSON 文件')
     args = parser.parse_args(argv)
 
-    if args.games <= 0:
+    games = args.games if args.games is not None else (150 if args.ruler else 20)
+    time_limit = (args.time_limit if args.time_limit is not None
+                  else (1.0 if args.ruler else 0.2))
+    if games <= 0:
         parser.error('--games 必须大于 0')
+
+    if args.ruler:
+        if args.ruler_depth < 1:
+            parser.error('--ruler-depth 必须大于 0')
+        contenders = [x.strip() for x in args.contenders.split(',')
+                      if x.strip()]
+        if not contenders:
+            parser.error('--contenders 不能为空')
+        bad = [x for x in contenders if x not in LEVELS]
+        if bad:
+            parser.error(f"未知的被测 AI：{', '.join(bad)}；"
+                         f"可选：{', '.join(LEVELS)}")
+        save_dir = args.save_sgf
+        if save_dir is None:
+            save_dir = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                'cleanqipu', 'ai_eval', 'ruler')
+        print(f"开始固定尺子评估：尺子={RULER_LEVEL} 固定深度="
+              f"{args.ruler_depth}；被测={','.join(contenders)}；"
+              f"每轮 {games} 局；被测 AI 每步限时 {time_limit}s；"
+              f"棋谱目录 {save_dir}")
+        summary = run_ruler(contenders, games, time_limit, args.ruler_depth,
+                            args.max_plies, save_dir=save_dir,
+                            base_seed=args.seed)
+        _print_ruler(summary)
+        _write_json(args.json or os.path.join(save_dir, 'ruler_summary.json'),
+                    summary)
+        return
 
     if args.matrix:
         save_dir = args.save_sgf
@@ -496,9 +732,9 @@ def main(argv=None):
                 os.path.dirname(os.path.abspath(__file__)),
                 'cleanqipu', 'ai_eval')
         print(f"开始矩阵评估：advanced / MCTS 的 4 种黑白组合，"
-              f"每种 {args.games} 局，每步限时 {args.time_limit}s，"
+              f"每种 {games} 局，每步限时 {time_limit}s，"
               f"棋谱目录 {save_dir}")
-        summary = run_matrix(args.games, args.time_limit, args.max_plies,
+        summary = run_matrix(games, time_limit, args.max_plies,
                              save_dir=save_dir, base_seed=args.seed)
         _print_matrix(summary)
         _write_json(args.json or os.path.join(save_dir, 'matrix_summary.json'),
@@ -506,9 +742,9 @@ def main(argv=None):
         return
 
     print(f"开始评估：黑方={args.black} 白方={args.white} "
-          f"共 {args.games} 局，每步限时 {args.time_limit}s"
+          f"共 {games} 局，每步限时 {time_limit}s"
           + (f"，棋谱目录 {args.save_sgf}" if args.save_sgf else ""))
-    summary = run(args.black, args.white, args.games, args.time_limit,
+    summary = run(args.black, args.white, games, time_limit,
                   args.max_plies, args.swap, args.seed,
                   save_dir=args.save_sgf)
     _print_summary(summary)

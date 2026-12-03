@@ -59,6 +59,22 @@ def advanced_select_move(board, player: Player,
     return best_move
 
 
+def advanced_select_move_depth(board, player: Player, depth=3):
+    """固定深度搜索（不按时间截断）。
+
+    专供棋力评估的“固定尺子”使用：同样的局面 + 同样的深度，
+    永远得到同样的走法，不会因为机器快慢或后台负载而抖动。
+    """
+    legal = board.get_legal_moves(player)
+    if not legal:
+        return None
+    if len(legal) == 1:
+        return legal[0]
+    move, _ = _search_root(board, player, max(1, int(depth)),
+                           float('inf'), {}, {})
+    return move
+
+
 def _search_root(board, player, depth, deadline, table, repeats):
     legal = board.get_legal_moves(player)
     ordered = _order_moves(board, legal, player)
