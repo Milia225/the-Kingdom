@@ -1,2 +1,20 @@
-__pycache__/ 
-*.pyc 
+# Python
+__pycache__/
+*.pyc
+
+# PyCharm
+.idea/
+
+# 训练产物：模型权重与日志体积大，不入库（用网盘 / GitHub Release 分发）
+cnn/runs/
+cnn/runs_ft/
+*.pt
+*.pth
+train.log
+
+# 评测输出：每次跑都会生成上百个文件，不纳入版本管理
+cleanqipu/ai_eval/
+
+# 系统文件
+Thumbs.db
+.DS_Store
