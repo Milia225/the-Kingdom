@@ -22,6 +22,7 @@
 import datetime
 
 from gotypes import Player, Point, Move
+from matchconfig import MatchConfig
 
 _LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _BOARD_ROWS = 9
@@ -139,20 +140,30 @@ class SGFGame:
         self.moves = []  # [(Player, Move, comment), ...]
 
     @classmethod
-    def new_game(cls, human_player, level_name):
-        """创建一局新棋谱，自动填入对局信息。"""
-        human, ai = "人类", f"电脑({level_name})"
-        pb, pw = (human, ai) if human_player == Player.black else (ai, human)
-        return cls({
+    def new_game(cls, config, level_name=None):
+        """创建一局新棋谱，自动填入完整的对局信息。
+
+        config: MatchConfig（双方的玩家类型、AI 难度、总限时、单步限时）。
+        兼容旧接口：new_game(人类执子方, 难度名)。
+        """
+        if not isinstance(config, MatchConfig):
+            config = MatchConfig.legacy(config, level_name)
+
+        metadata = {
             'AP': ['the-Kingdom:1.0'],
             'CA': ['UTF-8'],
             'SZ': ['5:9'],
-            'EV': ['国王与大臣棋人机对战'],
+            'RU': ['国王与大臣棋'],
+            'EV': ['国王与大臣棋对局'],
             'DT': [datetime.date.today().isoformat()],
-            'PB': [pb],
-            'PW': [pw],
             'RE': ['?'],
-        })
+        }
+        metadata.update(config.to_sgf_props())
+        return cls(metadata)
+
+    def match_config(self):
+        """从棋谱根属性还原本局的对局配置。"""
+        return MatchConfig.from_sgf_props(self.metadata)
 
     @property
     def result(self):

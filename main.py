@@ -1,9 +1,16 @@
 # main.py
+"""程序入口。
+
+默认启动图形界面：先进入主菜单，点“创建游戏”设置对局（双方玩家类型、AI 难度、
+总限时、单步限时），再进入棋盘。整份对局设置都会写入棋谱。
+"""
+
 import random
 import tkinter as tk
+
 from gotypes import Player, Point, Move
 from goboard_slow import Board, VALID_POINTS, ADJACENCY
-from gui import KingdomGUI
+from gui import KingdomApp
 
 
 def print_board(board):
@@ -77,9 +84,9 @@ def test_console():
 
 if __name__ == '__main__':
     # 如果你想测试控制台，可以把下面这行取消注释，注释掉 GUI 的三行
-    # test_console() 
-    
-    # 默认启动图形界面
+    # test_console()
+
+    # 默认启动图形界面（主菜单 → 对局设置 → 棋盘）
     root = tk.Tk()
-    app = KingdomGUI(root)
+    KingdomApp(root)
     root.mainloop()

@@ -3,11 +3,22 @@ import copy
 import time
 from gotypes import Player, Point, Move
 
-# 对局时限：黑白双方各自拥有 40 分钟走子时间，哪一方先超时哪一方判负
+# 对局时限（默认值）：黑白双方各自拥有 40 分钟走子时间，哪一方先超时哪一方判负
 PLAYER_TIME_LIMIT = 40 * 60
+
+# 单步限时（默认值）：每一手思考/走子的时间上限，超过判负；0 表示不限
+MOVE_TIME_LIMIT = 60
 
 # 兼容旧名字（仅保留引用，避免外部代码导入失败）
 GAME_TIME_LIMIT = PLAYER_TIME_LIMIT
+
+# 白方棋子总数固定为 23 颗：盘上先摆 8 颗，旁边 15 颗预备白子
+WHITE_TOTAL_PIECES = 23
+WHITE_RESERVE_DEFAULT = 15
+
+# 重复局面判和：同一局面（position_key）出现到第 N 次即判和，0 = 不判和
+DEFAULT_REPEAT_LIMIT = 3
+MAX_REPEAT_LIMIT = 5
 
 # 胜负规则常量
 WHITE_CAPTURES_TO_WIN = 11     # 黑方吃掉 11 颗白子 → 黑胜
@@ -106,7 +117,14 @@ ADJACENCY = _build_adjacency()
 
 
 class Board:
-    def __init__(self):
+    def __init__(self, time_limits=None, move_limits=None,
+                 repeat_limit=DEFAULT_REPEAT_LIMIT):
+        """初始化棋盘。
+
+        time_limits:  各方总限时（秒），如 {Player.black: 2400, Player.white: 2400}；
+        move_limits:  各方单步限时（秒），0 表示不限单步；
+        repeat_limit: 同一局面出现到第 N 次判和，0 表示不判重复和。
+        """
         self.grid = [[None for _ in range(5)] for _ in range(9)]
         self.current_player = Player.black
 
@@ -114,25 +132,40 @@ class Board:
         self.grid[2][2] = Player.black
         self.grid[6][2] = Player.black
 
-        # 白棋初始位置（棋盘上先摆好 8 颗，其余 16 颗放在旁边作为预备白子）
+        # 白棋初始位置（棋盘上先摆好 8 颗，其余 15 颗放在旁边作为预备白子）
         white_positions = [(3, 1), (3, 2), (3, 3), (4, 1), (4, 3), (5, 1), (5, 2), (5, 3)]
         for r, c in white_positions:
             self.grid[r][c] = Player.white
 
-        # 规则 3/5/6：旁边还有 16 颗预备白子未上盘
-        self.white_reserve = 16
+        # 规则 3/5/6：旁边还有 15 颗预备白子未上盘（8 + 15 = 23 颗）
+        self.white_reserve = WHITE_RESERVE_DEFAULT
+        # 本局开局的预备白子数（用于界面显示"已放/总数"）
+        self.white_reserve_initial = self.white_reserve
         # 规则 7：黑棋累计吃掉的白子数量
         self.white_captured = 0
         # 胜负规则：从上一次黑方吃子至今经过的手数（双方每走一手加 1，黑方吃子清零）
         self.no_capture_plies = 0
+        # 重复局面判和：同一局面出现到第 N 次即判和；0 = 不判和
+        self.repeat_limit = max(0, int(repeat_limit))
+        # 局面指纹缓存（do_move 会对它置空后重算，供重复判定/搜索高频调用）
+        self._pos_cache = None
         # 真实对局中每个局面出现的次数，供 AI 判断"是否在来回交换"
         self.state_counts = {self.position_key(): 1}
 
-        # 规则：黑白双方各自 40 分钟，只在轮到自己走棋时计时，超时判负
-        self.times = {Player.black: float(PLAYER_TIME_LIMIT),
-                      Player.white: float(PLAYER_TIME_LIMIT)}
+        # 规则：黑白双方各自独立计时，只在轮到自己走棋时计时，超时判负
+        self.time_limits = {Player.black: float(PLAYER_TIME_LIMIT),
+                            Player.white: float(PLAYER_TIME_LIMIT)}
+        for player, seconds in (time_limits or {}).items():
+            self.time_limits[player] = float(seconds)
+        # 单步限时：0 表示该方不限单步
+        self.move_limits = {Player.black: float(MOVE_TIME_LIMIT),
+                            Player.white: float(MOVE_TIME_LIMIT)}
+        for player, seconds in (move_limits or {}).items():
+            self.move_limits[player] = float(seconds)
+        self.times = dict(self.time_limits)
         self._turn_start = time.time()   # 当前行棋方本手开始计时的时刻
         self._clock_running = True
+        self._timeout = None             # 已判定的超时信息（终局后仍保留）
 
     def get(self, point: Point):
         return self.grid[point.row][point.col]
@@ -143,7 +176,7 @@ class Board:
     def get_legal_moves(self, player: Player):
         moves = []
 
-        # 规则 6：预备的 16 颗白子没有用完时，白棋不能移动盘上的棋子，
+        # 规则 6：预备的 15 颗白子没有用完时，白棋不能移动盘上的棋子，
         # 每回合只能从旁边拿 1 颗放到任意空交叉点上（规则 5）
         if player == Player.white and self.white_reserve > 0:
             for point in VALID_POINTS:
@@ -210,22 +243,36 @@ class Board:
 
         self.current_player = self.current_player.other
 
-        # 白方预备子已用完且盘上白子无子可动时，跳过白方这一手（不判负，黑方继续走）
-        if (self.current_player == Player.white
-                and self.white_reserve == 0
-                and not self.get_legal_moves(Player.white)):
-            self.current_player = Player.black
+        # 换手后的跳过处理：白方预备子已用完且盘上白子无子可动时，
+        # 跳过白方这一手（不判负，黑方继续走）
+        guard = 0
+        while guard < 2 + 2 * NO_CAPTURE_PLY_LIMIT:
+            guard += 1
+            if (self.current_player == Player.white
+                    and self.white_reserve == 0
+                    and not self.get_legal_moves(Player.white)):
+                self.current_player = Player.black
+                continue
+            break
 
         # 记录局面出现次数（供 AI 识别重复/循环）
         if not hasattr(self, 'state_counts'):
             self.state_counts = {}
+        self._pos_cache = None
         k = self.position_key()
         self.state_counts[k] = self.state_counts.get(k, 0) + 1
 
     def position_key(self):
-        """局面指纹：盘面 + 行棋方 + 预备子 + 吃子数 + 无吃子手数。"""
-        return (tuple(tuple(row) for row in self.grid), self.current_player,
-                self.white_reserve, self.white_captured, self.no_capture_plies)
+        """局面指纹（供重复/循环判定与 AI 使用）：盘面 + 行棋方 + 预备子 + 吃子数。
+
+        注意：这里**不能**把 no_capture_plies 算进去 —— 它每手必变（+1 或清零），
+        一旦入指纹，同一个盘面就永远算不出同一个键，重复判定会全部失效。
+        """
+        if self._pos_cache is None:
+            self._pos_cache = (tuple(tuple(row) for row in self.grid),
+                              self.current_player, self.white_reserve,
+                              self.white_captured)
+        return self._pos_cache
 
     def repeat_count(self, key):
         """该局面在本局中出现过多少次。"""
@@ -248,9 +295,10 @@ class Board:
         self._clock_running = False
 
     def restart_clock(self):
-        """悔棋、恢复局面后，从当前时刻重新为行棋方计时。"""
+        """悔棋、新建对局后，从当前时刻重新为行棋方计时（同时清除超时判定）。"""
         self._turn_start = time.time()
         self._clock_running = True
+        self._timeout = None
 
     def is_clock_running(self):
         """计时是否正在进行。"""
@@ -264,18 +312,58 @@ class Board:
 
     def used_seconds(self, player: Player):
         """某一方已用掉的秒数。"""
-        return PLAYER_TIME_LIMIT - max(0.0, self.remaining_seconds(player))
+        return self.time_limits[player] - max(0.0, self.remaining_seconds(player))
 
-    def timeout_loser(self):
-        """返回超时（时间用尽）的一方；无人超时返回 None。"""
+    def move_elapsed(self):
+        """当前行棋方这一手已经用掉的秒数。"""
+        if not self._clock_running:
+            return 0.0
+        return max(0.0, time.time() - self._turn_start)
+
+    def move_remaining(self, player: Player = None):
+        """某一方这一手的剩余秒数；该方不限单步时返回 float('inf')。"""
+        if player is None:
+            player = self.current_player
+        limit = self.move_limits[player]
+        if limit <= 0:
+            return float('inf')
+        if player == self.current_player and self._clock_running:
+            return limit - self.move_elapsed()
+        return limit
+
+    def timeout_info(self):
+        """返回 (超时的一方, 'total' 总限时 / 'move' 单步限时)；无人超时返回 None。
+
+        一旦判定超时就记住（缓存在 self._timeout），这样终局停表之后
+        is_game_over 仍然会报告同一结果。
+        """
+        cached = getattr(self, '_timeout', None)
+        if cached is not None:
+            return cached
         for player in (Player.black, Player.white):
             if self.remaining_seconds(player) <= 0:
-                return player
+                self._timeout = (player, 'total')
+                return self._timeout
+        current = self.current_player
+        if (self._clock_running and self.move_limits[current] > 0
+                and self.move_elapsed() > self.move_limits[current]):
+            self._timeout = (current, 'move')
+            return self._timeout
         return None
 
+    def timeout_loser(self):
+        """返回超时（总限时或单步限时用尽）的一方；无人超时返回 None。"""
+        info = self.timeout_info()
+        return info[0] if info else None
+
+    def timeout_reason(self):
+        """超时原因：'total' / 'move'；未超时返回 None。"""
+        info = self.timeout_info()
+        return info[1] if info else None
+
     def is_timeout(self):
-        """是否有任意一方的 40 分钟走子时间已经用尽。"""
-        return self.timeout_loser() is not None
+        """是否有任意一方的限时已经用尽。"""
+        return self.timeout_info() is not None
 
     def is_game_over(self, current_legal=None, check_clock=True):
         """判断胜负。返回 (是否结束, 赢家)。
@@ -284,14 +372,16 @@ class Board:
         - 白胜：黑方无任何合法走法（既不能跳吃也不能移动）。
         - 黑胜：黑方吃掉 11 颗白子。
         - 黑胜：连续 100 手黑方无吃子，且黑方仍有合法走法（白方未能困住黑方）。
-        - 超时：哪一方自己的 40 分钟先用尽，该方判负。
+        - 和棋：同一局面出现次数达到 repeat_limit（默认 3 次），且 repeat_limit > 0。
+        - 超时：哪一方的总限时或单步限时先用尽，该方判负。
 
         current_legal: 可选，传入当前行棋方的合法走法，避免重复计算（搜索中使用）。
         check_clock: 搜索/模拟中可设为 False，不按真实时间判超时。
         """
-        if check_clock and self.is_timeout():
-            loser = self.timeout_loser() or self.current_player
-            return True, loser.other
+        if check_clock:
+            info = self.timeout_info()
+            if info is not None:
+                return True, info[0].other
 
         if self.white_captured >= WHITE_CAPTURES_TO_WIN:
             return True, Player.black
@@ -305,22 +395,36 @@ class Board:
             if not current_legal:
                 return True, Player.white
 
+        # 重复局面判和：放在胜负条件之后，避免抢吃掉子/困死这类真胜负
+        if self.repeat_limit > 0:
+            if self.repeat_count(self.position_key()) >= self.repeat_limit:
+                return True, None
+
         return False, None
 
     def clone(self):
-        new_board = Board()
+        new_board = Board(time_limits=self.time_limits,
+                          move_limits=self.move_limits,
+                          repeat_limit=self.repeat_limit)
         new_board.grid = copy.deepcopy(self.grid)
         new_board.current_player = self.current_player
         new_board.white_reserve = self.white_reserve
+        new_board.white_reserve_initial = getattr(self, 'white_reserve_initial',
+                                                  WHITE_RESERVE_DEFAULT)
         new_board.white_captured = self.white_captured
         new_board.no_capture_plies = self.no_capture_plies
+        new_board.repeat_limit = self.repeat_limit
         new_board.state_counts = dict(getattr(self, 'state_counts', {}))
+        new_board._pos_cache = None
         # 保持与原始对局相同的计时状态（搜索克隆不重置双方用时）
         new_board.copy_clock_from(self)
         return new_board
 
     def copy_clock_from(self, other: "Board"):
         """复制另一块棋盘的计时状态（供克隆/搜索使用）。"""
+        self.time_limits = dict(other.time_limits)
+        self.move_limits = dict(other.move_limits)
         self.times = dict(other.times)
         self._turn_start = other._turn_start
         self._clock_running = other._clock_running
+        self._timeout = None
