@@ -13,7 +13,7 @@ import time
 from gotypes import Player
 from goboard_slow import WHITE_CAPTURES_TO_WIN, NO_CAPTURE_PLY_LIMIT
 from ai_common import INF, _fast_clone
-from ai_eval import evaluate_black_mcts
+from mcts_eval import evaluate_black_mcts
 import ai_mcts_heuristics as heuristics
 from ai_mcts_heuristics import (
     move_score,                    # noqa: F401  (对外再导出，供 agent / 调试脚本使用)

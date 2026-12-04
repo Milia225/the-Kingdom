@@ -15,7 +15,7 @@ import random
 
 from gotypes import Player, Point
 from goboard_slow import VALID_POINTS, ADJACENCY
-from ai_common import _is_capture_move, _is_white_capturable, _empty_neighbors
+from features import is_capture_move, is_white_capturable, empty_neighbors
 
 # ===== 白方启发式：堵气收益 =====
 WHITE_BLOCK_GAIN = 6.0     # 白方每减少黑方 1 个合法走法（堵住一个气/一个跳吃落点）的分值
@@ -89,20 +89,20 @@ def move_score(board, move, player: Player):
     """
     if move.is_placement:
         score = WHITE_BLOCK_GAIN * white_block_gain(board, move.place)
-        if _is_white_capturable(board, move.place):
+        if is_white_capturable(board, move.place):
             score -= WHITE_CAPTURABLE_PENALTY
         return score
     if player == Player.black:
         score = 0.0
-        if _is_capture_move(board, move):
+        if is_capture_move(board, move):
             score += 60.0
-        score += _empty_neighbors(board, move.end) * 1.5
+        score += empty_neighbors(board, move.end) * 1.5
         score -= sum(1 for nb in ADJACENCY[move.end]
                      if board.get(nb) == Player.white) * 2.0
         return score
     score = WHITE_BLOCK_GAIN * (white_block_gain(board, move.end)
                                 - white_vacate_loss(board, move.start))
-    if _is_white_capturable(board, move.end):
+    if is_white_capturable(board, move.end):
         score -= WHITE_CAPTURABLE_PENALTY
     return score
 
