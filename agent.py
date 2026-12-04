@@ -1,32 +1,37 @@
 """agent.py
 机器决策分发层：beginner（初级）/ advanced（高级）/ mcts（蒙特卡洛）。
 
-AI 实现已按职责拆分，本文件只保留「公开分发 + 向后兼容的名字转发」：
-    ai_common.py            公共工具（快速克隆、跳吃判定、紧迫度、局面键）
-    ai_eval.py              评估函数：evaluate_black_advanced / evaluate_black_mcts
-    ai_beginner.py          初级 AI（启发式打分 + 随机取前 3）
-    ai_advanced.py          高级 AI（negamax + alpha-beta + 置换表）
-    ai_mcts_heuristics.py   MCTS 的先验与模拟策略（将来换神经网络先验只改这里）
-    ai_mcts.py              MCTS 搜索本身（PUCT + 加宽 + 截断模拟）
+本文件只保留「公开分发 + 向后兼容的名字转发」，真正的实现在各自模块里：
 
-解耦保证：ai_advanced 不 import ai_mcts / ai_mcts_heuristics，
-ai_mcts 不 import ai_advanced；两侧唯一共享的是 ai_common 与 ai_eval，
-而评估口径在 ai_eval 里分成两个**独立入口**，改 MCTS 的评估项碰不到高级 AI。
+    gotypes / goboard_slow      游戏规则真相（都不属于 AI）
+    features.py                 「事实层」：邻居、跳吃、可吃性、紧迫度整形——**零权重**
+    ai_common.py                棋盘级工具（快速克隆、局面指纹）+ 旧名字兼容
+
+    深度搜索（互不引用的两支之一）
+      ds_board.py               深度搜索专用快速棋盘（make/unmake + Zobrist + int 走法）
+      ds_eval.py                深度搜索**专用权重表** + evaluate_black_advanced
+      ai_advanced.py            迭代加深 + PVS + 置换表 + 杀手/历史 + LMR + 静止搜索
+
+    蒙特卡洛（互不引用的另一支）
+      mcts_eval.py              MCTS**专用权重表** + evaluate_black_mcts
+      ai_mcts_heuristics.py     先验与模拟策略（换神经网络先验只改这里）
+      ai_mcts.py                PUCT + 加宽 + 截断模拟
+
+解耦保证（这次真正落实的部分）：
+  1. 深度搜索只 import ds_board / ds_eval / features，**不碰** MCTS 任何模块；
+  2. MCTS 只 import mcts_eval / ai_mcts_heuristics / features / ai_common；
+  3. 两套评估权重各自定义在 ds_eval.py / mcts_eval.py，以前共用的 _score_common 已拆掉，
+     因此改任何一方的权重都不会改变另一方的输出（可以用 ai_eval.py 保留的旧入口做快照对比）。
 
 胜负规则（与 goboard_slow.py 一致）：
   - 白胜：黑方无任何合法走法。
   - 黑胜：黑方吃掉 11 颗白子；或连续 100 手黑方无吃子且黑方仍可走子。
 
-高级 AI 的三项关键改进：
-  1. 计数紧迫度：no_capture_plies 越接近 100，白方压缩黑方走法的收益越大，
-     黑方保住走法的收益也越大。这样白方会"意识到再不收网就输了"。
-  2. 重复局面惩罚：白方重复走过同一局面（来回交换）会被扣分，逼它换方案。
-  3. 更深的搜索：迭代加深 + Alpha-Beta + 置换表，限时放宽到 4 秒。
-
-向后兼容：本文件 re-export 了拆分前 agent.py 的所有模块级名字（常量与下划线函数），
+向后兼容：本文件仍然 re-export 了拆分前 agent.py 的所有模块级名字（常量与下划线函数），
 外部脚本引用 agent.CAPTURE_VALUE / agent._mcts_leaf_value 等不会失败。
-注意：运行时直接改 agent.MCTS_* / agent.SEARCH_* 之类的**常量副本不再影响搜索**，
-调参请改各自定义模块（ai_mcts.py / ai_mcts_heuristics.py / ai_advanced.py / ai_eval.py）。
+注意：调参请改各自定义模块——
+    深度搜索：ai_advanced.py（时限/深度/剪枝参数）、ds_eval.py（评估权重）
+    MCTS：ai_mcts.py（搜索参数）、ai_mcts_heuristics.py（先验/模拟）、mcts_eval.py（评估权重）
 """
 
 from gotypes import Player, Point, Move
@@ -39,15 +44,24 @@ import math          # noqa: F401
 import random        # noqa: F401
 import time          # noqa: F401
 
+# ---- 事实层 / 棋盘工具 ----
+from features import (JUMP_PATTERNS, JUMP_PATTERN_SET,
+                      is_capture_move, is_white_capturable,
+                      empty_neighbors, urgency)
 from ai_common import (INF, _JUMP_PATTERNS, _JUMP_PATTERN_SET,
                        URGENCY_START, URGENCY_MAX,
                        _fast_clone, _is_capture_move, _is_white_capturable,
                        _empty_neighbors, _urgency, _pos_key)
-from ai_eval import (WIN_SCORE, CAPTURE_VALUE, MOBILITY_VALUE, KING_MOB_NORM,
-                     BLOCK_PRESSURE, ESCAPE_THRESHOLD, ESCAPE_PENALTY,
+
+# ---- 深度搜索自己的评估（权重唯一定义处：ds_eval.py）----
+from ds_eval import (WIN_SCORE, CAPTURE_VALUE, MOBILITY_VALUE,
+                     ESCAPE_THRESHOLD, ESCAPE_PENALTY,
                      EDGE_PENALTY, JUMP_THREAT_VALUE, WHITE_PIECE_VALUE,
                      URGENCY_WHITE_WEIGHT, URGENCY_SURVIVAL_WEIGHT,
-                     evaluate_black_advanced, evaluate_black_mcts)
+                     evaluate_black_advanced)
+# ---- MCTS 自己的评估（权重唯一定义处：mcts_eval.py）----
+from mcts_eval import (KING_MOB_NORM, BLOCK_PRESSURE, evaluate_black_mcts)
+
 from ai_beginner import beginner_select_move, beginner_score
 from ai_advanced import (_Timeout, SEARCH_TIME_LIMIT, SEARCH_MAX_DEPTH,
                          REPETITION_PENALTY, advanced_select_move,
