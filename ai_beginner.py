@@ -6,7 +6,8 @@ import random
 
 from gotypes import Player
 from goboard_slow import ADJACENCY
-from ai_common import _fast_clone, _is_white_capturable
+from ai_common import _fast_clone
+from features import is_white_capturable
 
 
 def beginner_select_move(board, player: Player):
@@ -37,7 +38,7 @@ def beginner_score(board, move, player: Player):
         score -= black_mob * 4
         score += sum(1 for nb in ADJACENCY[dest]
                      if next_board.get(nb) == Player.black) * 2
-        if not move.is_placement and _is_white_capturable(next_board, dest):
+        if not move.is_placement and is_white_capturable(next_board, dest):
             score -= 20
 
     score -= abs(dest.row - 4) * 0.3 + abs(dest.col - 2) * 0.3
