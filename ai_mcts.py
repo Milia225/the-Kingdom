@@ -2,13 +2,9 @@
 # 蒙特卡洛树搜索（PUCT + 走法先验 + 渐进加宽 + 截断模拟 + 评估函数叶子估值）。
 #
 # 依赖边界（结构上的解耦保证）：
-#   只允许 import ai_common / ai_eval / ai_mcts_heuristics / mcts_eval / mcts_endgame /
-#   goboard_slow / gotypes。
+#   只允许 import ai_common / ai_eval / ai_mcts_heuristics / goboard_slow / gotypes。
 #   **禁止**引用 ai_advanced —— MCTS 的任何改动都不可能通过共享代码影响高级 AI。
-#   （mcts_endgame 会用到 ds_board，但它只是**只读使用**那块棋盘类、不碰任何共享状态，
-#     所以同样不可能影响高级 AI 的棋力。）
-# 先验与模拟策略在 ai_mcts_heuristics.py，评估权重在 mcts_eval.py，终局枚举在
-# mcts_endgame.py；本文件只负责搜索本身。
+# 先验与模拟策略在 ai_mcts_heuristics.py 里，本文件只负责搜索本身。
 
 import math
 import random
@@ -18,7 +14,6 @@ from gotypes import Player
 from goboard_slow import WHITE_CAPTURES_TO_WIN, NO_CAPTURE_PLY_LIMIT
 from ai_common import INF, _fast_clone
 from mcts_eval import evaluate_black_mcts
-from mcts_endgame import exact_root_move
 import ai_mcts_heuristics as heuristics
 from ai_mcts_heuristics import (
     move_score,                    # noqa: F401  (对外再导出，供 agent / 调试脚本使用)
@@ -39,12 +34,9 @@ MCTS_C_PUCT = 2.0           # PUCT 探索系数
 MCTS_WIDEN_C = 2.0          # 加宽上限 ≈ C·√visits
 MCTS_WIDEN_ALPHA = 0.5
 
-# 叶子估值：从叶子先走 MCTS_ROLLOUT_DEPTH 手，0 手则直接对叶子打分。
-# 深度直接决定每一次模拟的开销，也就决定了同样时间里能跑多少次模拟、树能长多深：
-#   实测（开局局面、0.5 秒）深度 3 → 1527 次，1 → 2732 次（×1.79），0 → 4658 次（×3.05）。
-# 按 PUCT 的加宽关系（深度 ≈ log_b N，b 为有效分支），×1.8 ≈ +0.4 层，×3 ≈ +0.8 层。
-# 取 1：保留“白方落地后被立刻吃”这一层战术校验；想要更多树深就改成 0。
-MCTS_ROLLOUT_DEPTH = 1
+# 叶子估值：从叶子先走 MCTS_ROLLOUT_DEPTH 手，1 手都不走时直接对叶子打分
+# 3 手：保留少量前瞻，同时让白方安全落子规则生效（d=0 时它不会被执行）
+MCTS_ROLLOUT_DEPTH = 3
 # evaluate_black_mcts 的分值 → 黑方胜率的 sigmoid 尺度（分值 ≈ ±尺度 时胜率 ≈ 0.73 / 0.27）
 MCTS_VALUE_SCALE = 1500.0
 
@@ -79,18 +71,8 @@ def mcts_select_move(board, player: Player, time_limit=MCTS_TIME_LIMIT):
     if len(legal) == 1:
         return legal[0]
 
-    # ===== 终局完全枚举：局面贴着终局时直接算出答案，不再采样 =====
-    # 放在根上只做一次：实测枚举约 31 µs/节点，放叶子上会把整个搜索吃光。
-    # 给它最多 40% 的时间预算，剩下留给 MCTS。
-    start = time.time()
-    deadline = start + time_limit
-    black_legal = legal if player is Player.black else board.get_legal_moves(Player.black)
-    exact = exact_root_move(board, player, black_legal,
-                            deadline=start + 0.4 * time_limit)
-    if exact is not None:
-        return exact[0]
-
     root = MCTSNode(player=player, untried=legal)
+    deadline = time.time() + time_limit
 
     while True:
         node = root
@@ -223,7 +205,6 @@ def leaf_value(board):
 
     先做“一步胜负检测”：已经终局（吃满 11 子 / 黑方无路可走 / 100 手无吃子）
     就直接返回 ±1 / 1，不经过 sigmoid，避免真实胜负被平滑稀释。
-    （终局完全枚举不在这里——太贵，它放在 mcts_select_move 的根节点上做一次。）
     """
     if board.white_captured >= WHITE_CAPTURES_TO_WIN:
         return 1.0                      # 黑方已吃满 11 子：黑必胜
@@ -232,7 +213,6 @@ def leaf_value(board):
         return 0.0                      # 黑方无路可走：白必胜
     if board.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
         return 1.0                      # 100 手无吃子：黑胜
-
     score = evaluate_black_mcts(board, black_legal)
     x = score / MCTS_VALUE_SCALE
     if x >= 40.0:
