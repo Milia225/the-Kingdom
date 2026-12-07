@@ -122,6 +122,34 @@ def advanced_select_move(board, player: Player,
     return b.to_move(best_code)
 
 
+def advanced_select_move_depth(board, player: Player, depth: int):
+    """固定深度搜索（不按时间截断），用于评估脚本里的“尺子”。
+
+    与 :func:`advanced_select_move` 共用同一套搜索，只是不迭代加深、
+    不检查时限，因此不同对局之间的搜索量一致，便于横向比较。
+    """
+    legal = board.get_legal_moves(player)
+    if not legal:
+        return None
+    if len(legal) == 1:
+        return legal[0]
+
+    b = DSBoard.from_board(board)
+    if (b.current == BLACK) != (player is Player.black):
+        b.current = BLACK if player is Player.black else WHITE
+
+    # deadline 设到很远的未来：_check_time 不会触发，搜索完全由 depth 决定
+    ctx = _Ctx(b, time.perf_counter() + 1e9)
+    root_moves = b.legal(b.current)
+    best_code = _static_first(b, root_moves)
+    try:
+        best_code, _score, _scores = _search_root(
+            ctx, max(1, int(depth)), {})
+    except _Timeout:
+        pass
+    return b.to_move(best_code)
+
+
 # ================= 根节点 =================
 
 def _static_first(board, moves):
