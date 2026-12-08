@@ -2,8 +2,13 @@
 """训练三层卷积动作决策模型（方法三：掩码训练）。
 
 网络结构保持 1406 维输出不变；计算交叉熵前把非法动作 logits 置为 -inf，
-使 softmax / 梯度只作用在合法动作上。训练集与验证集按固定编号划分，
-验证棋谱（006 021 024 026 030 033 035 039 051 053）绝不进入训练集。
+使 softmax / 梯度只作用在合法动作上。
+
+数据目录与验证集划分：
+  * 数据目录优先级：``--qipu-dir`` > 环境变量 ``KINGDOM_QIPU_DIR`` > 仓库内 ``cleanqipu/``；
+  * 验证集：默认按 ``--val-ratio``（默认 0.2）**按局随机划分**；
+    想复现旧行为可显式传 ``--val-files 006.sgf 021.sgf ...``。
+  不再内置任何写死的棋谱文件名。
 
 用法（在 the-Kingdom-main 目录下）::
 
@@ -167,7 +172,8 @@ def plot_history(history: list[dict], path: Path) -> None:
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="Kingdom CNN 掩码训练脚本")
-    parser.add_argument("--qipu-dir", type=Path, default=default_qipu_dir())
+    parser.add_argument("--qipu-dir", type=Path, default=None,
+                        help="棋谱目录；不传则用环境变量 KINGDOM_QIPU_DIR（不会回退到仓库内 cleanqipu）")
     parser.add_argument("--extra-dir", type=Path, action="append", default=[],
                         help="补充棋谱目录，可多次指定；只加入训练集")
     parser.add_argument("--out-dir", type=Path,
@@ -180,8 +186,8 @@ def main(argv=None) -> None:
     parser.add_argument("--val-ratio", type=float, default=0.2,
                         help="仅在 --val-files 为空时生效")
     parser.add_argument("--val-files", type=str, nargs="*",
-                        default=list(FIXED_VAL_FILES),
-                        help="固定验证棋谱文件名；默认十个编号")
+                        default=[],
+                        help="固定验证棋谱文件名（可指定多份）；留空则按 --val-ratio 随机划分")
     parser.add_argument("--no-augment", action="store_true",
                         help="关闭棋盘对称性数据增强")
     parser.add_argument("--aug-copies", type=int, default=4,
@@ -203,6 +209,12 @@ def main(argv=None) -> None:
         device = torch.device(args.device)
 
     # ------------------------------------------------ 数据
+    # 目录解析放在参数解析之后：这样 --qipu-dir 能真正覆盖环境变量，
+    # 且两者都没给时会立刻报错（不会静默去读仓库里的旧数据）。
+    if args.qipu_dir is None:
+        args.qipu_dir = default_qipu_dir()
+    print(f"棋谱目录: {args.qipu_dir}")
+
     train_ds, val_ds, stats = load_dataset(
         args.qipu_dir, args.val_ratio, args.seed,
         augment=not args.no_augment, copies=args.aug_copies,
