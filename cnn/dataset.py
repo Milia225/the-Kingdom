@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -308,11 +309,28 @@ class KingdomDataset(Dataset):
 
 
 def default_qipu_dir() -> Path:
-    """定位主棋谱目录，兼容 ``cleanqipu`` 被移到工程根目录或 ``cnn/`` 下。"""
-    for candidate in (ROOT / "cleanqipu", ROOT / "cnn" / "cleanqipu"):
-        if candidate.is_dir() and any(candidate.glob("*.sgf")):
-            return candidate
-    return ROOT / "cleanqipu"
+    """解析默认棋谱目录。**不做任何静默回退**（fail-fast）。
+
+    优先级：命令行 ``--qipu-dir`` > 环境变量 ``KINGDOM_QIPU_DIR``。
+
+    只有两种结果：
+      * 返回一个确实存在、且里面有 ``*.sgf`` 的目录；
+      * 直接抛异常，并把问题和修复方法写清楚。
+
+    **绝不会**在找不到时偷偷改用仓库里的 ``cleanqipu/``：那份数据可能属于旧规则，
+    静默回退会让训练在错误的数据上跑完而毫无提示。
+    """
+    env = os.environ.get("KINGDOM_QIPU_DIR")
+    if not env:
+        raise RuntimeError(
+            "未指定棋谱目录。请设置环境变量 KINGDOM_QIPU_DIR，"
+            "或在命令行用 --qipu-dir 指定。（不会回退到仓库内 cleanqipu/）")
+    path = Path(env).expanduser()
+    if not path.is_dir():
+        raise RuntimeError(f"KINGDOM_QIPU_DIR={env!r} 不存在或不是目录。")
+    if not any(path.glob("*.sgf")):
+        raise RuntimeError(f"目录 {path} 下没有任何 *.sgf。")
+    return path
 
 
 def load_dataset(qipu_dir: Path, val_ratio: float = 0.2, seed: int = 42,
