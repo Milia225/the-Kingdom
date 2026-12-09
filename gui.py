@@ -17,17 +17,22 @@ from gotypes import Player, Point, Move
 from goboard_slow import Board, VALID_POINTS, WHITE_RESERVE_DEFAULT
 from agent import select_move
 from sgf import SGFGame, result_for_winner
-from matchconfig import (MatchConfig, SideConfig, HUMAN, DEEP_SEARCH, MCTS,
+from matchconfig import (MatchConfig, SideConfig, HUMAN, DEEP_SEARCH, MCTS, CNN,
                          PLAYER_TYPES, DIFFICULTIES, DEFAULT_DIFFICULTY,
+                         CNN_DIFFICULTY_CODES,
                          MAX_TOTAL_MINUTES, MAX_MOVE_SECONDS,
                          default_match_config, parse_int)
 from goboard_slow import MAX_REPEAT_LIMIT
+from cnn.ai import CNN_LEVEL_DESCRIPTIONS, resolve_model_path
 
 # 棋谱统一保存目录：工程根目录下的 cleanqipu
 RECORD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cleanqipu')
 
 # 各等级 AI 每手思考时间的上限（秒）；实际还会被单步/总限时压缩
-AI_BASE_TIME = {'beginner': 0.2, 'advanced': 4.0, 'mcts': 2.0}
+AI_BASE_TIME = {
+    'beginner': 0.2, 'advanced': 4.0, 'mcts': 2.0,
+    'cnn_basic': 0.4, 'cnn_advanced': 1.2, 'cnn_master': 2.5,
+}
 
 CLOCK_TICK_MS = 250
 
@@ -65,7 +70,7 @@ class MenuScreen(tk.Frame):
 
         tk.Label(self, text="国 王 与 大 臣 棋", font=("Microsoft YaHei", 34, "bold"),
                  fg="#F5DEB3", bg="#20303A").pack(pady=(120, 10))
-        tk.Label(self, text="The Kingdom · 人类对 AI · 人类对局 · AI 对 AI",
+        tk.Label(self, text="The Kingdom · 人类对 AI · 深度搜索 / 蒙特卡洛 / CNN · 人类对局",
                  font=("Microsoft YaHei", 14), fg="#9FB6C1", bg="#20303A").pack(pady=(0, 60))
 
         for text, command in (("创建游戏", self.app.show_setup),
@@ -76,7 +81,7 @@ class MenuScreen(tk.Frame):
                       command=command).pack(pady=12)
 
         tk.Label(self, text="点击“创建游戏”进入对局设置：可分别设置黑（国王）、白（大臣）"
-                            "两方的操作者、AI 难度、总限时与单步限时。",
+                            "两方的操作者（含 CNN AI）、AI 难度、总限时与单步限时。",
                  font=("Microsoft YaHei", 11), fg="#7E96A1", bg="#20303A",
                  wraplength=720, justify=tk.CENTER).pack(side=tk.BOTTOM, pady=30)
 
@@ -122,6 +127,27 @@ class SetupScreen(tk.Frame):
         tk.Label(rule_frame, text="次即判和（0 = 不判和）",
                  font=("Microsoft YaHei", 12), bg="#F4F1EA", fg="#20303A"
                  ).pack(side=tk.LEFT)
+
+        # ================= CNN 模型权重（任一方选 CNN AI 时显示） =================
+        self.cnn_frame = tk.LabelFrame(
+            self, text="CNN 模型（仅 CNN AI 使用）",
+            font=("Microsoft YaHei", 13, "bold"),
+            bg="#F4F1EA", fg="#20303A", padx=18, pady=10)
+        self.cnn_model_var = tk.StringVar(value=config.cnn_model_path)
+        model_bar = tk.Frame(self.cnn_frame, bg="#F4F1EA")
+        model_bar.pack(fill=tk.X)
+        tk.Label(model_bar, text="权重文件：", font=("Microsoft YaHei", 12),
+                 bg="#F4F1EA", fg="#20303A").pack(side=tk.LEFT)
+        tk.Entry(model_bar, textvariable=self.cnn_model_var,
+                 font=("Microsoft YaHei", 11), width=52).pack(side=tk.LEFT, padx=6)
+        tk.Button(model_bar, text="浏览…", font=("Microsoft YaHei", 11),
+                  command=self._choose_cnn_model).pack(side=tk.LEFT)
+        default_path = resolve_model_path()
+        tk.Label(self.cnn_frame,
+                 text=f"留空则自动查找：{default_path}（可用 python cnn/train.py 训练）",
+                 font=("Microsoft YaHei", 10), bg="#F4F1EA", fg="#6B7B83",
+                 anchor=tk.W).pack(fill=tk.X, pady=(6, 0))
+        self._sync_cnn_row()
 
         button_bar = tk.Frame(self, bg="#F4F1EA")
         button_bar.pack(fill=tk.X, pady=18)
@@ -183,7 +209,7 @@ class SetupScreen(tk.Frame):
         return frame
 
     def _sync_difficulty(self, player):
-        """按所选玩家类型决定"AI 难度"是否可用（人类或没有细分难度时为空）。"""
+        """按所选玩家类型决定"AI 难度"是否可用，并同步 CNN 权重输入行。"""
         widget = self.widgets[player]
         player_type = widget['player_type'].get()
         options = DIFFICULTIES.get(player_type, ())
@@ -191,19 +217,47 @@ class SetupScreen(tk.Frame):
         if options:
             widget['difficulty'].config(state="readonly", values=list(options))
             if widget['difficulty'].get() not in options:
+                default = ("高级" if player_type == CNN else DEFAULT_DIFFICULTY)
                 widget['difficulty'].set(
-                    DEFAULT_DIFFICULTY if DEFAULT_DIFFICULTY in options else options[0])
+                    default if default in options else options[0])
         else:
             widget['difficulty'].set("")
             widget['difficulty'].config(state="disabled", values=[])
 
-        widget['hint'].config(text=self._hint_text(player, player_type, options))
+        widget['hint'].config(text=self._hint_text(
+            player, player_type, options, widget['difficulty'].get()))
+        self._sync_cnn_row()
+
+    def _sync_cnn_row(self):
+        """只有任一方选择 CNN AI 时才显示权重文件输入行。"""
+        if not hasattr(self, 'cnn_frame'):
+            return  # _build_side 期间本行尚未创建
+        use_cnn = any(
+            self.widgets.get(p) and self.widgets[p]['player_type'].get() == CNN
+            for p in (Player.white, Player.black))
+        if use_cnn:
+            self.cnn_frame.pack(fill=tk.X, padx=18, pady=(14, 0))
+        else:
+            self.cnn_frame.pack_forget()
+
+    def _choose_cnn_model(self):
+        path = filedialog.askopenfilename(
+            title="选择 CNN 模型权重",
+            filetypes=[("PyTorch 权重", "*.pt *.pth"), ("所有文件", "*.*")],
+            parent=self)
+        if path:
+            self.cnn_model_var.set(path)
 
     @staticmethod
-    def _hint_text(player, player_type, options):
+    def _hint_text(player, player_type, options, difficulty=""):
         name = short_side_name(player)
         if player_type == HUMAN:
             body = f"{name}由人类玩家点击棋盘走子。总限时或单步限时用尽，该方判负。"
+        elif player_type == CNN:
+            level = CNN_DIFFICULTY_CODES.get(difficulty, 'cnn_advanced')
+            body = (f"CNN AI 难度：{'、'.join(options)}，当前“{difficulty}”。\n"
+                    f"{CNN_LEVEL_DESCRIPTIONS[level]}\n"
+                    f"三档共用同一份权重，可在下方选择模型文件。")
         elif options:
             body = (f"{player_type}，可在上方选择难度：{'、'.join(options)}。\n"
                     f"AI 思考时间会自动压缩到单步限时之内。")
@@ -240,8 +294,11 @@ class SetupScreen(tk.Frame):
                                      "重复局面判和次数", 0, MAX_REPEAT_LIMIT)
             config = MatchConfig(white=self._collect(Player.white),
                                  black=self._collect(Player.black),
-                                 repeat_limit=repeat_limit)
-        except ValueError as exc:
+                                 repeat_limit=repeat_limit,
+                                 cnn_model_path=self.cnn_model_var.get().strip())
+            if config.uses_cnn:
+                resolve_model_path(config.cnn_model_path, must_exist=True)
+        except (ValueError, FileNotFoundError) as exc:
             messagebox.showerror("设置不正确", str(exc), parent=self)
             return
         self.app.start_game(config)
@@ -765,14 +822,17 @@ class GameScreen(tk.Frame):
         level = self.config.agent_level(player) or 'beginner'
         budget = self._ai_time_budget(player)
         board_ref = self.board
+        model_path = self.config.cnn_model_path
 
         self._ai_generation += 1
         gen = self._ai_generation
 
         def worker():
             try:
-                move = select_move(board_ref, player, level, budget)
-            except Exception:
+                move = select_move(board_ref, player, level, budget,
+                                   model_path=model_path)
+            except Exception as exc:
+                print(f"[AI] {level} 走子失败：{exc}", flush=True)
                 move = None
             # 结果放进队列，由主线程的计时循环取出执行
             self._ai_results.put((gen, move))

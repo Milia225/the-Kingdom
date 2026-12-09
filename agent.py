@@ -1,5 +1,5 @@
 """agent.py
-机器决策分发层：beginner（初级）/ advanced（高级）/ mcts（蒙特卡洛）。
+机器决策分发层：beginner（初级）/ advanced（高级）/ mcts（蒙特卡洛）/ CNN。
 
 本文件只保留「公开分发 + 向后兼容的名字转发」，真正的实现在各自模块里：
 
@@ -80,12 +80,19 @@ from ai_mcts import (MCTS_TIME_LIMIT, MCTS_EXPLORATION,
 
 # ============ 公开接口 ============
 
-def select_move(board: Board, player: Player, level='beginner', time_limit=None):
+def select_move(board: Board, player: Player, level='beginner', time_limit=None,
+                model_path=None):
     """为 player 选择一步走法；无合法走法时返回 None。
 
-    level: 'beginner'（初级）/ 'advanced'（高级）/ 'mcts'（蒙特卡洛）。
+    level: 'beginner'（初级）/ 'advanced'（高级）/ 'mcts'（蒙特卡洛）/
+           'cnn_basic' / 'cnn_advanced' / 'cnn_master'（CNN 三档难度）。
     time_limit: 本手可用的最长思考秒数；None 表示用该等级默认值。
+    model_path: CNN AI 用的 .pt 权重路径；None 时按 cnn.ai 的默认顺序查找。
     """
+    if level in ('cnn_basic', 'cnn_advanced', 'cnn_master'):
+        # 延迟导入：不玩 CNN 时不必把 torch 拉进 GUI 进程
+        from cnn.ai import select_move as select_cnn_move
+        return select_cnn_move(board, player, level, time_limit, model_path)
     if level == 'advanced':
         limit = SEARCH_TIME_LIMIT if time_limit is None else float(time_limit)
         return advanced_select_move(board, player, time_limit=max(0.05, limit))
