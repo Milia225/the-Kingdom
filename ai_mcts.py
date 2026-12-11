@@ -1,5 +1,6 @@
 # ai_mcts.py
-# 蒙特卡洛树搜索（PUCT + 走法先验 + 渐进加宽 + 截断模拟 + 评估函数叶子估值）。
+# 蒙特卡洛树搜索（PUCT + 走法先验 + 渐进加宽 + 叶子估值）。
+# 叶子估值来源由 VALUE_SOURCE 控制：'cnn'=价值网络，'heuristic'=3 手 rollout + 手写评估。
 #
 # 依赖边界（结构上的解耦保证）：
 #   只允许 import ai_common / ai_eval / ai_mcts_heuristics / goboard_slow / gotypes。
@@ -7,6 +8,7 @@
 # 先验与模拟策略在 ai_mcts_heuristics.py 里，本文件只负责搜索本身。
 
 import math
+import os
 import random
 import time
 
@@ -34,11 +36,21 @@ MCTS_C_PUCT = 2.0           # PUCT 探索系数
 MCTS_WIDEN_C = 2.0          # 加宽上限 ≈ C·√visits
 MCTS_WIDEN_ALPHA = 0.5
 
-# 叶子估值：从叶子先走 MCTS_ROLLOUT_DEPTH 手，1 手都不走时直接对叶子打分
+# 启发式叶子的截断模拟深度（仅 VALUE_SOURCE='heuristic' 时使用）
 # 3 手：保留少量前瞻，同时让白方安全落子规则生效（d=0 时它不会被执行）
 MCTS_ROLLOUT_DEPTH = 3
 # evaluate_black_mcts 的分值 → 黑方胜率的 sigmoid 尺度（分值 ≈ ±尺度 时胜率 ≈ 0.73 / 0.27）
 MCTS_VALUE_SCALE = 1500.0
+
+# ===== 叶子估值的来源（价值网络接入口）=====
+# 'heuristic'：3 手 rollout + mcts_eval 手写评估（接入价值网络前的行为）
+# 'cnn'      ：调用训练好的价值网络（mcts_value_cnn.value）
+# 可用环境变量 KINGDOM_VALUE_SOURCE 覆盖；默认 'cnn'，因为实验要求接入价值网络。
+# 切到 'cnn' 但权重缺失/结构不符时会直接报错，不会静默回退。
+VALUE_SOURCE = os.environ.get("KINGDOM_VALUE_SOURCE", "cnn").strip().lower()
+if VALUE_SOURCE not in ("heuristic", "cnn"):
+    raise ValueError(
+        f"KINGDOM_VALUE_SOURCE 只能是 heuristic / cnn，收到 {VALUE_SOURCE!r}")
 
 
 class MCTSNode:
@@ -175,13 +187,33 @@ def terminal(board):
     return board.is_game_over(legal, check_clock=False)
 
 
-def rollout(board):
-    """从 board 出发走 MCTS_ROLLOUT_DEPTH 手，再对该局面估值。
+def cnn_value(board):
+    """延迟导入价值网络：关闭开关时整个 torch 都不会被加载。"""
+    import mcts_value_cnn
+    return mcts_value_cnn.value(board)
 
-    返回值统一为“黑方胜率”∈[0,1]：真终局就是 1/0/0.5，否则用 evaluate_black_mcts
-    打分再经 sigmoid 折算。回传时再按每个节点自己的行棋方换算，
-    所以不依赖“父子严格换手”。
+
+def value_to_black_win_rate(v, player: Player):
+    """行棋方视角的 v ∈ [-1,1] -> 黑方胜率 ∈ [0,1]。"""
+    p = (v + 1.0) / 2.0
+    return p if player is Player.black else 1.0 - p
+
+
+def rollout(board):
+    """从 board 出发估计“黑方胜率”∈[0,1]。
+
+    VALUE_SOURCE='heuristic'：走 MCTS_ROLLOUT_DEPTH 手，再用 evaluate_black_mcts 打分。
+    VALUE_SOURCE='cnn'      ：不走 rollout，叶子直接问价值网络。
+
+    两条路径都先判终局：吃满 11 子 / 100 手 / 困毙 / 重复和 都用精确值 ±1/0，
+    重复局面按和（0.5），不会让网络去猜终局。
     """
+    if VALUE_SOURCE == "cnn":
+        over, winner = terminal(board)
+        if over:
+            return black_win_rate(winner)
+        return value_to_black_win_rate(cnn_value(board), board.current_player)
+
     for _ in range(MCTS_ROLLOUT_DEPTH):
         over, winner = terminal(board)
         if over:
