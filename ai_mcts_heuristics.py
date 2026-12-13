@@ -7,10 +7,13 @@
 #   - move_score()    → 网络先验不可用时的兜底启发式
 # ai_mcts.py 的搜索逻辑（PUCT / 加宽 / 回传 / 选点）一行都不用动。
 #
-# 依赖边界：只 import ai_common / goboard_slow / gotypes，
+# 依赖边界：只 import ai_common / goboard_slow / gotypes；
 # 不依赖 ai_mcts（搜索）也不依赖 ai_eval（评估），保证本文件可被单独替换。
+# （例外：PRIOR_SOURCE='cnn' 时会**延迟导入** mcts_prior_cnn，那里才需要 torch；
+#   默认 'heuristic' 路径与原来完全一致，不会加载 torch。）
 
 import math
+import os
 import random
 
 from gotypes import Player, Point
@@ -33,6 +36,16 @@ WHITE_CAPTURABLE_PENALTY = 30.0
 # 而是按“子节点数 ≈ C·√visits”渐进加宽，从而把预算用在有希望的走法上、把树做深。
 MCTS_PRIOR_ENABLED = True
 MCTS_PRIOR_TEMP = 12.0      # 先验 softmax 温度（单位：启发式分值）
+
+# ===== 先验的来源（"策略网络雏形"的接入口）=====
+# 'heuristic'：手写的 move_score → softmax（默认，行为与接入网络前完全一致）
+# 'cnn'      ：调用训练好的 CNN（mcts_prior_cnn.cnn_priors）
+# 可以用环境变量 KINGDOM_PRIOR_SOURCE 覆盖，方便不改代码做 A/B：
+#   $env:KINGDOM_PRIOR_SOURCE = "cnn"
+# 切到 'cnn' 但权重缺失/结构不符时会直接报错，不会静默回退到手写先验。
+PRIOR_SOURCE = os.environ.get("KINGDOM_PRIOR_SOURCE", "heuristic").strip().lower()
+if PRIOR_SOURCE not in ("heuristic", "cnn"):
+    raise ValueError(f"KINGDOM_PRIOR_SOURCE 只能是 heuristic / cnn，收到 {PRIOR_SOURCE!r}")
 
 
 def white_block_gain(board, point: Point):
@@ -122,15 +135,27 @@ def rollout_move(board):
     return random.choice([m for _, m in scored[:top_k]])
 
 
-def priors(board, moves, player: Player):
-    """启发式打分 → softmax → 先验概率（和为 1）。
+def _cnn_priors(board, moves, player: Player):
+    """延迟导入 CNN 先验：关闭开关时整个 torch 都不会被加载。"""
+    import mcts_prior_cnn
+    return mcts_prior_cnn.cnn_priors(board, moves, player)
 
-    温度 MCTS_PRIOR_TEMP 越小越“信启发式”（更陡），越大越接近均匀。
+
+def priors(board, moves, player: Player):
+    """给候选走法算先验概率（和为 1）。
+
+    来源由 ``PRIOR_SOURCE`` 决定：
+      * 'heuristic'：本文件底下的启发式打分 → softmax（默认）；
+      * 'cnn'：调用训练好的策略网络（见 mcts_prior_cnn.py）。
+    温度 MCTS_PRIOR_TEMP 越小越“信先验”（更陡），越大越接近均匀；
+    它只对启发式先验有意义，CNN 输出本身就是概率，不再过 softmax。
     """
     if not moves:
         return {}
     if len(moves) == 1:
         return {moves[0]: 1.0}
+    if PRIOR_SOURCE == 'cnn':
+        return _cnn_priors(board, moves, player)
     scores = [move_score(board, m, player) for m in moves]
     if not MCTS_PRIOR_ENABLED:
         uniform = 1.0 / len(moves)
