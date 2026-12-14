@@ -162,7 +162,10 @@ def search(engine, board, player, time_limit=None, sims=None,
                 child = engine.MCTSNode(
                     player=sim_board.current_player,
                     move=move, parent=node,
-                    untried=sim_board.get_legal_moves(sim_board.current_player),
+                    # 终局封死（与 ai_mcts 同一入口）：判和是**非单调**终局，
+                    # 若此处照常给出合法走法，搜索会越过判和继续展开，
+                    # 把 0.5 的和棋算成"某一方大优"（实测 0.5 -> 0.884）。
+                    untried=engine.child_untried(sim_board),
                     prior=node.priors.get(move, 0.0))
                 node.children[move] = child
                 node = child
@@ -435,7 +438,7 @@ def run(args) -> Path:
         print(f"[{i:4d}/{args.games}] 手数={info['plies']:3d} "
               f"胜者={info['winner']:<5s} 结束={info['reason']:<15s} "
               f"吃子={info['captured']:2d} 模拟/手={info['sims_per_move']:7.1f} "
-              f"{info['seconds']:5.1f}s  ETA {eta/60:5.1f}min")
+              f"{info['seconds']:5.1f}s  ETA {eta/60:5.1f}min", flush=True)
 
     # ---- 汇总（把历史 manifest 也读进来，续传时统计才完整）----
     all_infos = []
