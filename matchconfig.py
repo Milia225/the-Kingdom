@@ -4,8 +4,7 @@
 这份配置决定了三件事：
 
 1. 计时规则：双方各自的总限时（默认 40 分钟）与单步限时（默认 60 秒）；
-2. 每一方由谁来操作：人类 / 深度搜索 AI（初级、高级）/ 蒙特卡洛 AI / CNN AI
-   （初级、高级、专家，三档共用同一份权重，难度体现在搜索力度）；
+2. 每一方由谁来操作：人类 / 深度搜索 AI（初级、高级）/ 蒙特卡洛 AI；
 3. 初始局面固定（黑方 2 颗国王、白方 23 颗大臣），不再支持让子/让步。
 
 对局开始时会把整份配置写入 SGF 棋谱的根属性，因此复盘时能据此还原
@@ -22,27 +21,19 @@ from goboard_slow import (PLAYER_TIME_LIMIT, MOVE_TIME_LIMIT,
 HUMAN = "人类"
 DEEP_SEARCH = "深度搜索AI"      # 含"初级""高级"两个细分难度
 MCTS = "蒙特卡洛AI"             # 没有细分难度
-CNN = "CNN AI"                  # 含"初级""高级""专家"三个搜索力度
 
-PLAYER_TYPES = (HUMAN, DEEP_SEARCH, MCTS, CNN)
+PLAYER_TYPES = (HUMAN, DEEP_SEARCH, MCTS)
 
 # 每个 AI 大类下可选的难度；空元组表示该大类没有细分难度
 DIFFICULTIES = {
     HUMAN: (),
     DEEP_SEARCH: ("初级", "高级"),
     MCTS: (),
-    CNN: ("初级", "高级", "专家"),
 }
 
-# 难度 -> agent.select_move 使用的等级代号（深度搜索用）
+# 难度 -> agent.select_move 使用的等级代号
 DIFFICULTY_CODES = {"初级": "beginner", "高级": "advanced"}
 MCTS_CODE = "mcts"
-# CNN 三档难度单独映射，避免与深度搜索的同名难度混淆
-CNN_DIFFICULTY_CODES = {
-    "初级": "cnn_basic",
-    "高级": "cnn_advanced",
-    "专家": "cnn_master",
-}
 
 # ===== 默认值 =====
 DEFAULT_TOTAL_MINUTES = PLAYER_TIME_LIMIT // 60      # 40 分钟
@@ -89,16 +80,14 @@ class SideConfig:
             return None
         if self.player_type == MCTS:
             return MCTS_CODE
-        if self.player_type == CNN:
-            return CNN_DIFFICULTY_CODES.get(self.difficulty, "cnn_advanced")
         return DIFFICULTY_CODES.get(self.difficulty, "advanced")
 
     # ---------- 显示 ----------
     def label(self) -> str:
-        """如：人类 / 深度搜索AI(高级) / 蒙特卡洛AI / CNN AI(专家)。"""
+        """如：人类 / 深度搜索AI(高级) / 蒙特卡洛AI。"""
         if self.is_human():
             return HUMAN
-        if self.difficulty:
+        if self.player_type == DEEP_SEARCH and self.difficulty:
             return f"{self.player_type}({self.difficulty})"
         return self.player_type
 
@@ -119,8 +108,6 @@ class MatchConfig:
     black: SideConfig = field(default_factory=SideConfig)
     # 同一局面出现到第 N 次判和；0 = 不判和（只靠 100 手无吃子规则结束）
     repeat_limit: int = DEFAULT_REPEAT_LIMIT
-    # CNN AI 共用的权重文件；留空表示用 cnn.ai 的默认查找顺序
-    cnn_model_path: str = ""
 
     # ---------- 取用 ----------
     def side(self, player: Player) -> SideConfig:
@@ -143,10 +130,6 @@ class MatchConfig:
     @property
     def has_human(self) -> bool:
         return not self.both_ai
-
-    @property
-    def uses_cnn(self) -> bool:
-        return self.black.player_type == CNN or self.white.player_type == CNN
 
     # ---------- 棋盘 ----------
     def board_kwargs(self) -> dict:
@@ -235,13 +218,6 @@ def parse_player_label(label: str) -> tuple:
         if difficulty not in DIFFICULTIES[DEEP_SEARCH]:
             difficulty = DEFAULT_DIFFICULTY
         return DEEP_SEARCH, difficulty
-    if text.startswith(CNN):
-        difficulty = ""
-        if '(' in text:
-            difficulty = text.split('(', 1)[1].rstrip(')').strip()
-        if difficulty not in DIFFICULTIES[CNN]:
-            difficulty = "高级"
-        return CNN, difficulty
     if text.startswith(MCTS):
         return MCTS, ""
     return HUMAN, ""
