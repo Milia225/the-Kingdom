@@ -101,7 +101,9 @@ def mcts_select_move(board, player: Player, time_limit=MCTS_TIME_LIMIT):
                 child = MCTSNode(
                     player=sim_board.current_player,
                     move=move, parent=node,
-                    untried=sim_board.get_legal_moves(sim_board.current_player),
+                    # 终局子节点不给未展开走法，否则搜索会"越过"终局继续展开
+                    # （详见 child_untried 的说明；实测会把 0.5 的判和算成 0.884）
+                    untried=child_untried(sim_board),
                     prior=node.priors.get(move, 0.0))
                 node.children[move] = child
                 node = child
@@ -133,6 +135,44 @@ def prepare_priors(node: MCTSNode, board):
     node.priors = priors(board, moves, node.player)
     node.untried.sort(key=lambda m: -node.priors.get(m, 0.0))
     return node.priors
+
+
+# ===== 终局封死（A/B 开关）=====
+# 背景：MCTS 只在 rollout 叶子检查终局，而“三次重复判和”是**非单调**的终局，
+# 旧实现会让搜索越过判和继续展开，把 0.5 的和棋算成某一方大优（实测 0.884）。
+# 修复后引擎不再“以为自己赢却主动判和”。
+#
+# 但实测发现：修复后执黑对 ruler 的得分率从 0.56 掉到 0.42（200 局，p≈0.18）。
+# 推断是：补丁让黑方正确地不再求和，而价值网又高估自己 → 该和的局面硬打 → 被围死。
+# 所以留个开关做对照，默认开启（它是正确性修复）。
+#   KINGDOM_TERMINAL_CAP=0   回退到“越过终局继续搜”的旧行为
+TERMINAL_CAP_ENABLED = os.environ.get(
+    "KINGDOM_TERMINAL_CAP", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def child_untried(board):
+    """创建 MCTS 子节点时应该挂上的"未展开走法"：**局面已终局则返回空表**。
+
+    终局子节点因此退化成叶子：每次访问都直接走 :func:`rollout`，由那里的
+    :func:`terminal` 给出精确的 ±1 / 0.5，既不会被继续展开、也不再花一次前向。
+
+    为什么必须这样（这是一个真实缺陷的修复）
+    ----------------------------------------
+    MCTS 只在 rollout 的叶子检查终局，而三种终局里「三次重复判和」是**非单调**的：
+    局面指纹包含盘面/行棋方/预备子/吃子数，判和之后继续往下走，后代局面的指纹
+    变了就不再是终局。旧实现给每个子节点无条件附上合法走法，于是搜索会"越过"
+    判和继续展开，把本该是 0.5 的和棋算成某一方大优。实测（吃 10/11 子、下一手
+    即判和的那个局面）：判和那一手 Q = 0.884（应为 0.500），访问量占 1856/3000，
+    引擎于是主动走进和棋。
+
+    "黑方吃满 11 子" "100 手无吃子" 是单调的，困毙会让合法走法天然为空，
+    它们本来就不会被越过；这里统一走同一处判断，语义更清楚，也少一次重复计算。
+    """
+    legal = board.get_legal_moves(board.current_player)
+    if not TERMINAL_CAP_ENABLED:
+        return legal
+    over, _winner = board.is_game_over(legal, check_clock=False)
+    return [] if over else legal
 
 
 def widen_limit(node: MCTSNode):

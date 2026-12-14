@@ -120,6 +120,69 @@ def move_score(board, move, player: Player):
     return score
 
 
+# ===== 白方送子硬护栏（CNN 先验也必须遵守）=====
+# 启发式先验里本来就有 is_white_capturable → -30 的惩罚，但 PRIOR_SOURCE='cnn'
+# 时这条完全不生效。实测（对 ruler 的 200 局）：
+#   执白输的 30 局：25.9% 的落子放下就能被吃，且 100% 存在安全落点；
+#   执白赢的 29 局：同样的错误只有 4.6%。
+# 平均每局白送 3.5 颗子，而黑方赢只需 11 颗 —— 这是最大的一处白白流血。
+# 这里对**任何来源的先验**统一做降权：命中就乘这个系数（≈ 概率打掉 98%）。
+#
+# A/B 开关（环境变量，默认开启）：
+#   KINGDOM_SUICIDE_GUARD=0     关闭护栏，回到原行为（用于对比）
+#   KINGDOM_SUICIDE_FACTOR=0.5  改成软惩罚（1.0 = 等于关闭）
+SUICIDE_GUARD_ENABLED = os.environ.get(
+    "KINGDOM_SUICIDE_GUARD", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _factor_from_env(default: float) -> float:
+    raw = os.environ.get("KINGDOM_SUICIDE_FACTOR")
+    if not raw:
+        return default
+    try:
+        return max(0.0, min(1.0, float(raw)))
+    except ValueError:
+        return default
+
+
+WHITE_SUICIDE_FACTOR = _factor_from_env(0.02)
+
+
+def suicide_points(board, moves, player: Player) -> set:
+    """这些走法会把白子放/走到“黑方下一步就能跳吃”的点上。"""
+    if player != Player.white:
+        return set()
+    out = set()
+    for m in moves:
+        target = m.place if m.is_placement else m.end
+        if is_white_capturable(board, target):
+            out.add(m)
+    return out
+
+
+def apply_suicide_guard(board, table: dict, player: Player,
+                        factor: float | None = None) -> dict:
+    """把“送子”走法的先验概率乘 factor 后重新归一化。
+
+    ``KINGDOM_SUICIDE_GUARD=0`` 时直接返回原表（A/B 对照用）；
+    若全部走法都送子（极端局面），乘完再归一化等于没变，不会把分布抹平。
+    """
+    if not SUICIDE_GUARD_ENABLED or len(table) <= 1:
+        return table
+    if factor is None:
+        factor = WHITE_SUICIDE_FACTOR
+    if factor >= 1.0:
+        return table
+    bad = suicide_points(board, list(table), player)
+    if not bad:
+        return table
+    out = {m: (p * factor if m in bad else p) for m, p in table.items()}
+    total = sum(out.values())
+    if total <= 0:
+        return table
+    return {m: p / total for m, p in out.items()}
+
+
 def rollout_move(board):
     player = board.current_player
     moves = board.get_legal_moves(player)
@@ -135,10 +198,42 @@ def rollout_move(board):
     return random.choice([m for _, m in scored[:top_k]])
 
 
+#: CNN 先验的温度（“降火”系数）：``p ∝ p^(1/T)``。
+#: 手写先验有自己的 MCTS_PRIOR_TEMP（那是“分值→概率”的换算），两者互不影响。
+#: 实测（r2 局面、800 模拟）：策略网先验很尖，T=1 时根节点首选吃掉 88%~98% 的访问，
+#: 第二三名只剩 32 次模拟（手写先验是 176 次），搜索实际上只是在给网络的首选盖章。
+#:
+#: 对 ruler 的 200 局门禁（护栏开、补丁开，唯一差别是温度）：
+#:    T=1 ：白 25胜 9负 66和（得分 0.580）
+#:    T=2 ：白 48胜18负 34和（得分 0.650）  ← 胜局翻倍、和棋腰斩
+#: 所以默认改成 2.0；KINGDOM_PRIOR_TEMP=1.0 可回到旧行为。
+CNN_PRIOR_TEMP = float(os.environ.get("KINGDOM_PRIOR_TEMP", "2.0") or 2.0)
+if CNN_PRIOR_TEMP <= 0:
+    raise ValueError(f"KINGDOM_PRIOR_TEMP 必须 > 0，收到 {CNN_PRIOR_TEMP}")
+
+
+def _flatten_prior(table: dict, temp: float) -> dict:
+    """把一组概率按温度**拉平**：``p ∝ p^(1/T)``，T>1 更平，T=1 原样。
+
+    为什么不叫“温度换算”：手写先验里的 ``MCTS_PRIOR_TEMP`` 干的是“分值 → 概率”
+    的**单位换算**（``exp(分数/T)``）；而 CNN 输出的已经是概率，这里的 T
+    只负责“降火”，不让一个候选把模拟预算全吞了。两件事用的同一公式，但用途不同。
+    """
+    if temp <= 1.0 or len(table) <= 1:
+        return table
+    inv = 1.0 / temp
+    out = {m: (p ** inv if p > 0 else 0.0) for m, p in table.items()}
+    total = sum(out.values())
+    if total <= 0:
+        return table
+    return {m: p / total for m, p in out.items()}
+
+
 def _cnn_priors(board, moves, player: Player):
-    """延迟导入 CNN 先验：关闭开关时整个 torch 都不会被加载。"""
+    """延迟导入 CNN 先验：开关为 'heuristic' 时整个 torch 都不会被加载。"""
     import mcts_prior_cnn
-    return mcts_prior_cnn.cnn_priors(board, moves, player)
+    table = mcts_prior_cnn.cnn_priors(board, moves, player)
+    return _flatten_prior(table, CNN_PRIOR_TEMP)
 
 
 def priors(board, moves, player: Player):
@@ -148,19 +243,21 @@ def priors(board, moves, player: Player):
       * 'heuristic'：本文件底下的启发式打分 → softmax（默认）；
       * 'cnn'：调用训练好的策略网络（见 mcts_prior_cnn.py）。
     温度 MCTS_PRIOR_TEMP 越小越“信先验”（更陡），越大越接近均匀；
-    它只对启发式先验有意义，CNN 输出本身就是概率，不再过 softmax。
+    它只对启发式先验有意义（把分值换算成概率）。CNN 先验另有“降火”温度
+    ``CNN_PRIOR_TEMP``（环境变量 KINGDOM_PRIOR_TEMP，默认 1.0 = 原样）。
     """
     if not moves:
         return {}
     if len(moves) == 1:
         return {moves[0]: 1.0}
     if PRIOR_SOURCE == 'cnn':
-        return _cnn_priors(board, moves, player)
+        return apply_suicide_guard(board, _cnn_priors(board, moves, player), player)
     scores = [move_score(board, m, player) for m in moves]
     if not MCTS_PRIOR_ENABLED:
         uniform = 1.0 / len(moves)
-        return {m: uniform for m in moves}
+        return apply_suicide_guard(board, {m: uniform for m in moves}, player)
     top = max(scores)
     weights = [math.exp((s - top) / MCTS_PRIOR_TEMP) for s in scores]
     total = sum(weights)
-    return {m: w / total for m, w in zip(moves, weights)}
+    return apply_suicide_guard(
+        board, {m: w / total for m, w in zip(moves, weights)}, player)
