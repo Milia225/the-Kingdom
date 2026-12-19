@@ -18,3 +18,7 @@ cleanqipu/ai_eval/
 # 系统文件
 Thumbs.db
 .DS_Store
+
+# 本地实验产物（不入库）
+m1a/
+ruler_0.5s_150_run2/
