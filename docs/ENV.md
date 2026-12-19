@@ -43,8 +43,9 @@
 
    胜负规则：
        白方胜：黑方无任何合法走法（被困死）
-       黑方胜：吃掉 11 颗白子（WHITE_CAPTURES_TO_WIN = 11，goboard_slow.py 第 24 行）
-       黑方胜：连续 100 手黑方无吃子且黑方仍可走子（NO_CAPTURE_PLY_LIMIT = 100，第 25 行）
+       黑方胜：吃掉 11 颗白子（WHITE_CAPTURES_TO_WIN = 11）
+       旧规则（默认关闭）：“连续 100 手黑方无吃子且黑方仍可走子 → 黑胜”（NO_CAPTURE_PLY_LIMIT = 100）；
+           默认 NO_CAPTURE_IS_WIN = False，不判终局，需要复现旧行为时设置 KINGDOM_NO_CAPTURE_WIN=1
 
    初始棋子：
        白方共 23 子（盘面 8 子 + 预备 15 子）（goboard_slow.py 第 16、17 行）
@@ -76,7 +77,7 @@
 
 ---
 
-## 二、环境变量（共 9 个）
+## 二、环境变量（共 10 个）
 
 本工程实际读取的环境变量全部为 `KINGDOM_` 前缀，清单如下：
 
@@ -88,6 +89,7 @@
    KINGDOM_SUICIDE_FACTOR
    KINGDOM_PRIOR_TEMP
    KINGDOM_TERMINAL_CAP
+   KINGDOM_NO_CAPTURE_WIN
    KINGDOM_QIPU_DIR
 
 ---
@@ -310,6 +312,33 @@
 
     永久生效：
         [Environment]::SetEnvironmentVariable("KINGDOM_TERMINAL_CAP", "1", "User")
+
+---
+
+### KINGDOM_NO_CAPTURE_WIN
+
+    含义：
+        规则总开关：连续 100 手黑方无吃子是否判黑胜（旧规则）。
+        0（默认，按实际对战规则）：不判终局，棋局继续，直到吃满 11 子 / 黑方被困 / 重复和；
+            搜索（ai_mcts / ai_advanced / ds_board）、手写评估里的无吃子紧迫度、
+            自对弈采样与评测统计都不再把“拖满 100 手”当成胜利。
+        1：兼容旧规则——100 手无吃子且黑方仍可走子 → 黑胜（用于与旧数据/旧指标对照）。
+        取值判定：1 / true / yes / on 表示开启旧规则，其余（含未设置）表示关闭。
+        相关代码：goboard_slow.NO_CAPTURE_IS_WIN（唯一定义处），
+            features.urgency / ds_eval / mcts_eval / ai_mcts.leaf_value /
+            ai_advanced._qsearch / ds_board.game_over 统一读取该常量。
+
+    默认值：
+        0（不判无吃子 100 手黑胜）
+
+    修改命令（仅当前 PowerShell 窗口有效）：
+        $env:KINGDOM_NO_CAPTURE_WIN = "1"
+
+    取消 / 恢复默认：
+        Remove-Item Env:KINGDOM_NO_CAPTURE_WIN
+
+    永久生效：
+        [Environment]::SetEnvironmentVariable("KINGDOM_NO_CAPTURE_WIN", "0", "User")
 
 ---
 

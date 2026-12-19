@@ -43,7 +43,7 @@
 
 npz 里每个数组
 ==============
-    planes   (T, 7, 9, 5) float32   局面特征（cnn.encoding.encode_board）
+    planes   (T, 6, 9, 5) float32   局面特征（cnn.encoding.encode_board，共 NUM_PLANES=6 个平面）
     mask     (T, 1406)    bool      当时的合法动作掩码
     pi_ptr   (T+1,)       int32     策略目标的稀疏索引（本手起止）
     pi_idx   (nnz,)       int32     π 非零项的动作下标（encode_move）
@@ -82,8 +82,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from gotypes import Player
-from goboard_slow import Board, NO_CAPTURE_PLY_LIMIT, WHITE_CAPTURES_TO_WIN
-from cnn.encoding import NUM_ACTIONS, encode_board, encode_move, legal_mask
+from goboard_slow import (Board, NO_CAPTURE_PLY_LIMIT, WHITE_CAPTURES_TO_WIN,
+                          NO_CAPTURE_IS_WIN)
+from cnn.encoding import NUM_ACTIONS, NUM_PLANES, encode_board, encode_move, legal_mask
 
 PLAYER_ID = {Player.black: 0, Player.white: 1}
 
@@ -300,7 +301,7 @@ def play_one(engine, heuristics, game_index: int, args, rng: random.Random):
     if winner is Player.black:
         z_black, who = 1.0, "black"
         reason = ("captures" if board.white_captured >= WHITE_CAPTURES_TO_WIN
-                  else "no_capture_100")
+                  else "no_capture_100" if NO_CAPTURE_IS_WIN else "other_black")
     elif winner is Player.white:
         z_black, who = -1.0, "white"
         reason = "black_trapped"
@@ -313,7 +314,7 @@ def play_one(engine, heuristics, game_index: int, args, rng: random.Random):
 
     samples = {
         "planes": np.asarray(planes, dtype=np.float32).reshape(
-            -1, 7, 9, 5),
+            -1, NUM_PLANES, 9, 5),
         "mask": np.asarray(masks, dtype=bool).reshape(-1, NUM_ACTIONS),
         "pi_ptr": np.asarray(pi_ptr, dtype=np.int32),
         "pi_idx": np.asarray(pi_idx, dtype=np.int32),
@@ -497,7 +498,8 @@ def run(args) -> Path:
 
 
 # ---------------------------------------------------------------- 供训练脚本读取
-def load_games(out_dir, drop_unfinished: bool = True, drop_fast: int = 0):
+def load_games(out_dir, drop_unfinished: bool = True, drop_fast: int = 0,
+               allow_legacy_planes: bool = True):
     """把 out_dir 下的所有 npz 拼成训练用的平坦数组。
 
     参数
@@ -506,9 +508,15 @@ def load_games(out_dir, drop_unfinished: bool = True, drop_fast: int = 0):
     drop_fast: 丢掉「根节点访问数 < drop_fast」的手（搜索太浅，π 噪声大）。
                **策略训练建议用 drop_fast=1**：随机开局的手 visits==0，π 是 one-hot
                的随机走法，当策略目标等于教网络学随机；价值训练可以留着。
+    allow_legacy_planes: 允许读取旧的 7 平面样本并自动切片到当前 NUM_PLANES（6）。
+               旧样本的平面 6（无吃子手数）会被切掉，可复用于价值训练；
+               策略训练必须传 False（旧样本的 π 来自旧规则/旧价值，不再用于策略）。
+
+    新规则（NO_CAPTURE_IS_WIN=False）下，旧 manifest 中 reason == "no_capture_100" 的
+    对局（旧规则算黑胜、新规则不算）会被自动过滤，不计入训练样本。
 
     返回 dict：
-        planes (N,7,9,5) float32 / mask (N,1406) bool
+        planes (N,NUM_PLANES,9,5) float32 / mask (N,1406) bool
         pi_ptr (N+1,) / pi_idx / pi_val     —— 稀疏策略目标，和为 1
         action / player / ply / visits / q_root
         z       (N,) float32   —— **行棋方视角**的 z（已按 player 翻转）
@@ -530,6 +538,9 @@ def load_games(out_dir, drop_unfinished: bool = True, drop_fast: int = 0):
     for info in infos:
         if drop_unfinished and not info.get("finished", True):
             continue
+        # 旧规则下的“无吃子 100 手 = 黑胜”对局：新规则下结果标签错误，过滤掉（不重标）。
+        if not NO_CAPTURE_IS_WIN and info.get("reason") == "no_capture_100":
+            continue
         path = out_dir / info["file"]
         if not path.is_file():
             continue
@@ -540,8 +551,17 @@ def load_games(out_dir, drop_unfinished: bool = True, drop_fast: int = 0):
             z_black = float(data["z_black"])
             n = int(keep.sum())
             idx = np.flatnonzero(keep)
-
-            planes.append(data["planes"][idx])
+            planes_i = data["planes"][idx]
+            if planes_i.ndim != 4 or planes_i.shape[1] != NUM_PLANES:
+                legacy_ch = planes_i.shape[1] if planes_i.ndim == 4 else -1
+                if (allow_legacy_planes and NUM_PLANES == 6
+                        and legacy_ch == 7):
+                    planes_i = planes_i[:, :NUM_PLANES]   # 切掉旧的平面 6（无吃子手数）
+                else:
+                    raise RuntimeError(
+                        f"{path}: 特征平面数 {legacy_ch} 与当前 NUM_PLANES={NUM_PLANES} 不一致"
+                        f"（旧 7 平面样本不能用于当前训练：{allow_legacy_planes=}）")
+            planes.append(planes_i)
             masks.append(data["mask"][idx])
             actions.append(data["action"][idx])
             players.append(data["player"][idx])
@@ -592,7 +612,8 @@ def parse_args(argv=None):
     parser.add_argument("--sims", type=int, default=0,
                         help="每步固定模拟次数；>0 时忽略 --time-limit")
     parser.add_argument("--max-plies", type=int, default=400,
-                        help="单局最大手数保护（默认 400）")
+                        help="单局最大手数保护（默认 400）；无吃子 100 手不再判终局后，"
+                             "达到该手数仍未分出胜负的对局按 max_plies 记为未完成并丢弃")
     parser.add_argument("--temp", type=float, default=1.0,
                         help="前 --temp-moves 手的采样温度（默认 1.0）")
     parser.add_argument("--temp-moves", type=int, default=12,

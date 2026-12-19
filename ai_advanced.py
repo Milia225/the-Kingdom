@@ -22,7 +22,7 @@
 import time
 
 from gotypes import Player
-from goboard_slow import WHITE_CAPTURES_TO_WIN, NO_CAPTURE_PLY_LIMIT
+from goboard_slow import WHITE_CAPTURES_TO_WIN, NO_CAPTURE_PLY_LIMIT, NO_CAPTURE_IS_WIN
 
 from ds_board import DSBoard, BLACK, WHITE, VALID_IDX, CAP_MID
 from ds_eval import WIN_SCORE, evaluate_black_advanced
@@ -371,8 +371,10 @@ def _qsearch(ctx, alpha, beta, ply):
         _check_time(ctx)
 
     b = ctx.board
-    # 两条黑胜条件与行棋方无关，先判掉
-    if b.white_captured >= WHITE_CAPTURES_TO_WIN or b.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
+    # 黑胜条件：吃满 11 子（100 手无吃子只在旧规则开关打开时才算黑胜）
+    no_capture_win = (NO_CAPTURE_IS_WIN
+                      and b.no_capture_plies >= NO_CAPTURE_PLY_LIMIT)
+    if b.white_captured >= WHITE_CAPTURES_TO_WIN or no_capture_win:
         return (MATE - ply) if b.current == BLACK else (ply - MATE)
 
     # 重复局面判和：叶子处也要认（否则“走成和棋”这条线在叶子会被当成普通估值）。

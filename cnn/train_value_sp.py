@@ -40,6 +40,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from cnn.dataset import mirror_planes
+from cnn.encoding import NUM_PLANES
 from cnn.value_model import (
     KingdomValueNet, NUM_VALUE_CLASSES, VALUE_DRAW, VALUE_LOSS, VALUE_WIN,
     count_parameters,
@@ -93,7 +94,7 @@ def calibration_groups(x: np.ndarray) -> dict:
     cap = np.rint(x[:, 5, 0, 0] * 11.0).astype(int)      # 黑方已吃子数
     reserve = x[:, 4, 0, 0] * 15.0                       # 白方预备子
     is_black = x[:, 3, 0, 0] > 0.5                       # 行棋方是否为黑
-    ply = x[:, 6, 0, 0] * 100.0                          # 无吃子手数（近似手数刻度）
+    # 原平面 6（无吃子手数）已删除，不再有 ply 字段；校准分组只用吃子数/预备子/行棋方
     by_cap = {}
     # 只统计「黑方行棋、白方预备子用完」的终盘局面：这正是“领先该不该赢”的区段
     for c in range(6, 12):
@@ -172,8 +173,13 @@ def evaluate_baseline(path: Path, x_val, y_val, calib_groups, device,
     state = ckpt["model_state"] if isinstance(ckpt, dict) and "model_state" in ckpt else ckpt
     conv = sorted((k for k in state if k.startswith("convs.") and k.endswith(".weight")),
                   key=lambda s: int(s.split(".")[1]))
+    in_planes = int(state[conv[0]].shape[1])
+    if in_planes != x_val.shape[1]:
+        raise ValueError(
+            f"baseline 的输入平面数 {in_planes} 与当前验证集 {x_val.shape[1]} 不一致："
+            f"旧 7 平面权重（v4/v7 等）不能直接与 6 平面新编码在同一验证集上对比")
     net = KingdomValueNet(
-        in_planes=int(state[conv[0]].shape[1]),
+        in_planes=in_planes,
         channels=tuple(int(state[k].shape[0]) for k in conv),
         hidden=int(state["fc1.weight"].shape[0]),
     )
@@ -267,6 +273,9 @@ def main(argv=None) -> int:
     parser.add_argument("--select-metric", choices=("wbrier", "brier", "acc", "loss"),
                         default="wbrier",
                         help="wbrier=按样本权重加权的 brier（偏向胜负局面，推荐）")
+    parser.add_argument("--init-from", type=Path, default=None,
+                        help="可选：从已有价值网 checkpoint 初始化模型权重"
+                             "（如 v7 切片迁移后的 6 平面权重）；不继承 epoch/早停状态")
     parser.add_argument("--baseline", type=Path, default=None,
                         help="可选：在同一验证集上对比一个旧权重，如 value_v4/best_value.pt")
     parser.add_argument("--max-positions", type=int, default=0,
@@ -323,6 +332,19 @@ def main(argv=None) -> int:
 
     # ------------------------------------------------ 模型
     model = KingdomValueNet(num_layers=args.num_layers, dropout=args.dropout).to(device)
+    if args.init_from is not None:
+        init_path = Path(args.init_from)
+        if not init_path.is_file():
+            raise FileNotFoundError(f"--init-from 指定的权重不存在: {init_path}")
+        ckpt = torch.load(init_path, map_location="cpu", weights_only=False)
+        state = ckpt["model_state"] if isinstance(ckpt, dict) and "model_state" in ckpt else ckpt
+        ch = int(state["convs.0.weight"].shape[1]) if "convs.0.weight" in state else -1
+        if ch != NUM_PLANES:
+            raise ValueError(
+                f"--init-from 的输入通道数 {ch} != 当前 NUM_PLANES={NUM_PLANES}；"
+                f"旧 7 平面权重请先用 tools/slice_planes.py 切片迁移到 6 平面")
+        model.load_state_dict(state)
+        print(f"[init] 从 {init_path} 加载模型权重（输入通道 {ch}）")
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr,
                                  weight_decay=args.weight_decay)
     print(f"\nvalue net: layers={model.num_layers} params={count_parameters(model):,} "
@@ -331,6 +353,7 @@ def main(argv=None) -> int:
     config = {
         "task": "value (3-class) on cleaned self-play",
         "dirs": [str(d) for d in args.dirs], "index": str(args.index),
+        "init_from": str(args.init_from) if args.init_from else None,
         "drop_fast": args.drop_fast,
         "epochs": args.epochs, "batch_size": args.batch_size, "lr": args.lr,
         "weight_decay": args.weight_decay, "dropout": args.dropout,

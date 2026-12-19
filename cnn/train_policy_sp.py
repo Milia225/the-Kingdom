@@ -79,7 +79,9 @@ def load_split(dirs, drop_fast: int, tag: str) -> dict:
     xs, ms, pls, gs = [], [], [], []
     idx_cols, val_cols = [], []
     for ki, d in enumerate(dirs):
-        p = load_games(Path(d), drop_unfinished=True, drop_fast=drop_fast)
+        # 策略训练只用新规则下采的 6 平面样本；旧 7 平面样本的 π 来自旧规则/旧价值，拒绝使用
+        p = load_games(Path(d), drop_unfinished=True, drop_fast=drop_fast,
+                       allow_legacy_planes=False)
         n = len(p["z"])
         if n == 0:
             print(f"[skip] {d} 没有可用样本")

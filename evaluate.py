@@ -45,7 +45,7 @@ import time
 
 from gotypes import Player
 from goboard_slow import (Board, WHITE_CAPTURES_TO_WIN,
-                          NO_CAPTURE_PLY_LIMIT)
+                          NO_CAPTURE_PLY_LIMIT, NO_CAPTURE_IS_WIN)
 from agent import select_move
 from ai_advanced import advanced_select_move_depth
 from matchconfig import MatchConfig, SideConfig, DEEP_SEARCH, MCTS
@@ -129,7 +129,7 @@ def _finish_reason(board, winner, plies, max_plies):
         return 'max_plies'
     if board.white_captured >= WHITE_CAPTURES_TO_WIN:
         return 'captures'
-    if board.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
+    if NO_CAPTURE_IS_WIN and board.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
         return 'no_capture_100'
     if winner is None:
         # 引擎的重复局面判和：同一局面出现到 repeat_limit 次。

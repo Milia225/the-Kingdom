@@ -14,7 +14,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from gotypes import Player, Point, Move
-from goboard_slow import Board, VALID_POINTS, WHITE_RESERVE_DEFAULT
+from goboard_slow import Board, VALID_POINTS, WHITE_RESERVE_DEFAULT, NO_CAPTURE_IS_WIN
 from agent import select_move
 from sgf import SGFGame, result_for_winner
 from matchconfig import (MatchConfig, SideConfig, HUMAN, DEEP_SEARCH, MCTS,
@@ -50,7 +50,9 @@ def repeat_rule_text(limit):
     """对局信息栏里的规则说明。"""
     if limit and limit > 0:
         return f"规则：同一局面出现 {limit} 次判和"
-    return "规则：不判重复和（仅按 11 子 / 100 手 / 困死判胜负）"
+    if NO_CAPTURE_IS_WIN:
+        return "规则：不判重复和（仅按 11 子 / 100 手 / 困死判胜负）"
+    return "规则：不判重复和（仅按 11 子 / 困死判胜负）"
 
 
 # ======================================================================
@@ -661,7 +663,7 @@ class GameScreen(tk.Frame):
             messagebox.showinfo("游戏结束", "游戏结束！双方均未获胜，判为平局。")
         else:
             extra = ""
-            if winner == Player.black and self.board.white_captured < 11:
+            if NO_CAPTURE_IS_WIN and winner == Player.black and self.board.white_captured < 11:
                 extra = "\n（连续 100 手黑方无吃子，白方未能困住黑方，判黑胜）"
             messagebox.showinfo("游戏结束", f"游戏结束！赢家是: {winner_name}{extra}")
 

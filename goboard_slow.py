@@ -1,5 +1,6 @@
 # goboard_slow.py
 import copy
+import os
 import time
 from gotypes import Player, Point, Move
 
@@ -22,7 +23,14 @@ MAX_REPEAT_LIMIT = 5
 
 # 胜负规则常量
 WHITE_CAPTURES_TO_WIN = 11     # 黑方吃掉 11 颗白子 → 黑胜
-NO_CAPTURE_PLY_LIMIT = 100     # 连续 100 手（双方各算一手）黑方无吃子，且黑方仍可走子 → 黑胜
+NO_CAPTURE_PLY_LIMIT = 100     # 无吃子计数上限（仅在旧规则开关打开时触发“100 手判黑胜”）
+
+# 规则总开关：无吃子 100 手是否判黑胜。
+#   False（默认，按实际对战规则）：不判终局，棋局继续，直到吃满 11 子 / 黑方被困 / 重复和。
+#   需要复现旧行为做对照时，启动前设置环境变量 KINGDOM_NO_CAPTURE_WIN=1。
+# 所有模块（goboard_slow / ds_board / ai_mcts / ai_advanced / 评估脚本）统一读这一个开关。
+NO_CAPTURE_IS_WIN = os.environ.get(
+    "KINGDOM_NO_CAPTURE_WIN", "0").strip().lower() in ("1", "true", "yes", "on")
 
 # 定义棋盘合法点集合 (9行 x 5列)
 VALID_POINTS = set()
@@ -371,7 +379,8 @@ class Board:
         胜负规则：
         - 白胜：黑方无任何合法走法（既不能跳吃也不能移动）。
         - 黑胜：黑方吃掉 11 颗白子。
-        - 黑胜：连续 100 手黑方无吃子，且黑方仍有合法走法（白方未能困住黑方）。
+        - 黑胜（仅 NO_CAPTURE_IS_WIN=True 的旧规则）：连续 100 手黑方无吃子且黑方仍可走子；
+          默认关闭，按实际对战规则不判终局。
         - 和棋：同一局面出现次数达到 repeat_limit（默认 3 次），且 repeat_limit > 0。
         - 超时：哪一方的总限时或单步限时先用尽，该方判负。
 
@@ -386,7 +395,7 @@ class Board:
         if self.white_captured >= WHITE_CAPTURES_TO_WIN:
             return True, Player.black
 
-        if self.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
+        if NO_CAPTURE_IS_WIN and self.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
             return True, Player.black
 
         if self.current_player == Player.black:

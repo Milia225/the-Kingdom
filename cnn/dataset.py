@@ -132,7 +132,7 @@ def load_games(qipu_dir: Path) -> tuple[list[GameRecord], DatasetStats]:
 def replay_game(game: GameRecord) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """重放一局，返回 ``(X, y, masks)``。
 
-    * X: ``(n, 7, 9, 5)`` float32
+    * X: ``(n, NUM_PLANES, 9, 5)`` float32（当前 NUM_PLANES=6）
     * y: ``(n,)`` int64 动作下标
     * masks: ``(n, 1406)`` bool 合法动作掩码
     """

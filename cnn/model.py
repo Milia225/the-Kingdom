@@ -3,8 +3,8 @@
 
 结构（默认 5 层卷积）::
 
-    输入 (7, 9, 5)
-      -> Conv2d(7  -> 32, 3, padding=1) + BN + ReLU
+    输入 (6, 9, 5)
+      -> Conv2d(6  -> 32, 3, padding=1) + BN + ReLU
       -> Conv2d(32 -> 64, 3, padding=1) + BN + ReLU
       -> Conv2d(64 -> 64, 3, padding=1) + BN + ReLU
       -> Conv2d(64 -> 64, 3, padding=1) + BN + ReLU

@@ -13,14 +13,15 @@
 #   - 黑方可以沿线走一格，也可以沿直线跳过一颗白子落到其后的空点（横/竖/斜/长横）；
 #   - 黑方吃子会 white_captured += 1 且 no_capture_plies 清零，否则 +1；
 #   - 换手后若白方预备子为 0 且无任何走法，白方被跳过（黑方连走）；
-#   - 终局顺序：黑吃满 11 子 → 黑胜；100 手无吃子 → 黑胜；黑方无路可走 → 白胜；
+#   - 终局顺序：黑吃满 11 子 → 黑胜；（仅 NO_CAPTURE_IS_WIN=True 的旧规则）100 手无吃子 → 黑胜；
+#     黑方无路可走 → 白胜；
 #     同一局面达到 repeat_limit 次 → 和棋。
 #
 # 依赖边界：只 import gotypes / goboard_slow（取常量与邻接表）。只有 ai_advanced 使用本文件。
 
 from gotypes import Player, Point, Move
 from goboard_slow import (VALID_POINTS, ADJACENCY, WHITE_CAPTURES_TO_WIN,
-                          NO_CAPTURE_PLY_LIMIT)
+                          NO_CAPTURE_PLY_LIMIT, NO_CAPTURE_IS_WIN)
 
 EMPTY = 0
 BLACK = 1
@@ -326,7 +327,7 @@ class DSBoard:
         """返回 (是否结束, 赢家)。赢家为 BLACK / WHITE / 0(和棋)。"""
         if self.white_captured >= WHITE_CAPTURES_TO_WIN:
             return True, BLACK
-        if self.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
+        if NO_CAPTURE_IS_WIN and self.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
             return True, BLACK
         if self.current == BLACK:
             if legal is None:

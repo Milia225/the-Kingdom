@@ -34,7 +34,7 @@ from math import tanh
 
 from gotypes import Player, Point
 from goboard_slow import (VALID_POINTS, ADJACENCY, WHITE_CAPTURES_TO_WIN,
-                          NO_CAPTURE_PLY_LIMIT)
+                          NO_CAPTURE_PLY_LIMIT, NO_CAPTURE_IS_WIN)
 from features import urgency
 
 WIN_SCORE = 100000
@@ -368,9 +368,12 @@ def evaluate_black_advanced(board, black_legal=None):
         demand = safe + UNSAFE_FILL_MULT * unsafe
         supply = reserve + _adjacent_whites(targets, white_mask)
         margin = supply - demand                        # >0 = 白方填得起
-        plies_left = NO_CAPTURE_PLY_LIMIT - board.no_capture_plies
-        time_ok = (plies_left - 2.0 * demand) / 2.0     # >0 = 白方来得及
-        pressure = min(margin, time_ok)
+        if NO_CAPTURE_IS_WIN:
+            plies_left = NO_CAPTURE_PLY_LIMIT - board.no_capture_plies
+            time_ok = (plies_left - 2.0 * demand) / 2.0     # >0 = 白方来得及
+            pressure = min(margin, time_ok)
+        else:
+            pressure = margin                           # 无 100 手时限：只看白方包围材料够不够
         score -= int(WIN_SCORE * DEAD_ZONE_RATIO * tanh(pressure / 2.0))
         if pressure < 0:
             score += int(WIN_SCORE * DEAD_ZONE_SAFE * tanh(-pressure / 3.0))

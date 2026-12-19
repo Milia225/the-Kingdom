@@ -17,8 +17,10 @@ R2 假和棋降权：**只对和棋局**，按 `d = |q_root - 0.5|` 分三档
         默认 (0.10, 0.20) -> (1.0, 0.5, 0.2)。
         依据：q_root 校准良好（AUC 0.937，分桶实际胜率 5%/20%/44%/83%/95%），
         所以 |Q-0.5| 是可信的\"引擎置信度\"。
-R3 去重：同局内按**前 6 个平面**（盘面/白子/有效点/行棋方/预备子/吃子数）判重，
-        **忽略 plane 6（无吃子手数，每手必变）**，否则测出来永远是 0。
+R3 去重：同局内按 6 个平面（盘面/白子/有效点/行棋方/预备子/吃子数）判重。
+        原平面 6（无吃子手数，每手必变）已从编码里删除，不再存在。
+        另：新规则（NO_CAPTURE_IS_WIN=False）下，旧 manifest 中 reason == "no_capture_100"
+        的对局会在 load_games 阶段被过滤（旧规则算黑胜、新规则不算）。
 R4 划分：按局划分；并额外报告\"训练集 / 验证集局面重叠率\"——开局高度雷同会让
         验证集被污染，这是 best_epoch=1 这类过拟合症状的常见来源。
 
@@ -43,6 +45,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from self_play import load_games
+from cnn.encoding import NUM_PLANES
 
 #: 不同 out_dir 的局号会重复（都从 1 开始），拼接时按这个步长错开
 GAME_STRIDE = 10 ** 6
@@ -150,8 +153,8 @@ def main(argv=None) -> int:
     visits = np.concatenate(visit_parts)
     n_all = len(z)
 
-    # ------------------------------------------------ R3 去重（同局内，忽略 plane 6）
-    board_keys = planes[:, 0:6]
+    # ------------------------------------------------ R3 去重（同局内，按当前 6 个平面判重）
+    board_keys = planes[:, 0:NUM_PLANES]
     keep = np.ones(n_all, dtype=bool)
     _, inv = np.unique(gid, return_inverse=True)
     for gi in range(inv.max() + 1):
@@ -227,7 +230,7 @@ def main(argv=None) -> int:
             "draw_weights": list(args.draw_weights),
             "val_ratio": args.val_ratio,
             "seed": args.seed,
-            "dedupe": "同局内按 planes[0:6] 判定（忽略无吃子手数平面）",
+            "dedupe": "同局内按 planes[0:6] 判定（6 平面编码，无无吃子手数平面）",
         },
         "totals": {
             "games": int(len(ug)),

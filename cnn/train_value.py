@@ -155,7 +155,7 @@ def load_games_recursive(root: Path, seen: set) -> tuple[list[GameRecord], list,
 def build_samples(games: list[GameRecord]):
     """把若干局棋谱变成 ``(X, class_labels, skipped)``。
 
-    * X: ``(n, 7, 9, 5)`` float32
+    * X: ``(n, NUM_PLANES, 9, 5)`` float32（当前 NUM_PLANES=6）
     * class_labels: ``(n,)`` int64，取值 {0,1,2} 对应 {负,和,胜}
     """
     xs, cs = [], []

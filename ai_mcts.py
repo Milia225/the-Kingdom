@@ -13,7 +13,7 @@ import random
 import time
 
 from gotypes import Player
-from goboard_slow import WHITE_CAPTURES_TO_WIN, NO_CAPTURE_PLY_LIMIT
+from goboard_slow import WHITE_CAPTURES_TO_WIN, NO_CAPTURE_PLY_LIMIT, NO_CAPTURE_IS_WIN
 from ai_common import INF, _fast_clone
 from mcts_eval import evaluate_black_mcts
 import ai_mcts_heuristics as heuristics
@@ -275,16 +275,16 @@ def black_win_rate(winner):
 def leaf_value(board):
     """非终局叶子估值：evaluate_black_mcts 的分值 → 黑方胜率。
 
-    先做“一步胜负检测”：已经终局（吃满 11 子 / 黑方无路可走 / 100 手无吃子）
-    就直接返回 ±1 / 1，不经过 sigmoid，避免真实胜负被平滑稀释。
+    先做“一步胜负检测”：已经终局（吃满 11 子 / 黑方无路可走；旧规则开关打开时
+    还包括 100 手无吃子）就直接返回 ±1 / 1，不经过 sigmoid，避免真实胜负被平滑稀释。
     """
     if board.white_captured >= WHITE_CAPTURES_TO_WIN:
         return 1.0                      # 黑方已吃满 11 子：黑必胜
     black_legal = board.get_legal_moves(Player.black)
     if not black_legal:
         return 0.0                      # 黑方无路可走：白必胜
-    if board.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
-        return 1.0                      # 100 手无吃子：黑胜
+    if NO_CAPTURE_IS_WIN and board.no_capture_plies >= NO_CAPTURE_PLY_LIMIT:
+        return 1.0                      # 旧规则：100 手无吃子黑胜；默认关闭
     score = evaluate_black_mcts(board, black_legal)
     x = score / MCTS_VALUE_SCALE
     if x >= 40.0:

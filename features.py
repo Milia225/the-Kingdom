@@ -12,7 +12,7 @@
 # 改动本文件会同时影响两套 AI —— 因此这里只允许放"客观事实"，不放任何可调参数。
 
 from gotypes import Player, Point
-from goboard_slow import VALID_POINTS, ADJACENCY, NO_CAPTURE_PLY_LIMIT
+from goboard_slow import VALID_POINTS, ADJACENCY, NO_CAPTURE_PLY_LIMIT, NO_CAPTURE_IS_WIN
 
 # 跳吃的几种位移模式（与 goboard_slow.do_move 的吃子判定一致）
 JUMP_PATTERNS = ((2, 0), (0, 2), (2, 2), (0, 4))
@@ -72,7 +72,12 @@ def urgency(plies: int, start: int, limit: int = NO_CAPTURE_PLY_LIMIT) -> float:
 
     **整形参数 start 由调用方（各自的 *_eval.py）提供**，本函数不带任何默认权重，
     这样两套 AI 可以各自决定"从第几手开始着急"而互不影响。
+
+    NO_CAPTURE_IS_WIN 关闭（默认：100 手无吃子不判黑胜）时，倒计时不再对应胜负资源，
+    紧迫度恒为 0，手写评估/先验不会再把“拖满 100 手”当成收益。
     """
+    if not NO_CAPTURE_IS_WIN:
+        return 0.0
     if plies <= start:
         return 0.0
     span = max(1, limit - start)

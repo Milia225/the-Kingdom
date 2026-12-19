@@ -6,7 +6,7 @@
 MCTS 只在 `rollout()` 的叶子上检查终局。三种终局里：
 
     * 黑方吃满 11 子      —— 单调（后代局面必然还是终局）
-    * 100 手无吃子        —— 单调
+    * 100 手无吃子        —— 旧规则（默认关闭，NO_CAPTURE_IS_WIN=True 才生效）
     * 黑方被围死          —— 合法走法天然为空，本来就走不下去
     * **三次重复判和**    —— **非单调**：局面指纹含盘面/行棋方/预备子/吃子数，
                              判和之后再往下走，后代指纹变了就不再是终局
@@ -81,6 +81,23 @@ def test_threefold_repetition_is_draw():
 
 
 # ---------------------------------------------------------------- 入口函数
+def test_no_capture_100_is_not_terminal_by_default():
+    """新规则：连续 100 手无吃子不再判黑胜/终局（旧规则开关打开时跳过）。"""
+    import goboard_slow
+    if goboard_slow.NO_CAPTURE_IS_WIN:
+        return
+    board = fresh_board()
+    assert board.get_legal_moves(Player.black), "初始局面黑方应有合法走法"
+    board.no_capture_plies = goboard_slow.NO_CAPTURE_PLY_LIMIT + 1
+    over, winner = board.is_game_over(check_clock=False)
+    assert not over and winner is None, "无吃子 100 手不应当成终局/黑胜"
+
+    from ds_board import DSBoard
+    dsb = DSBoard.from_board(board)
+    over2, winner2 = dsb.game_over()
+    assert not over2 and winner2 == 0, "ds_board.game_over 应同步：无吃子 100 手不判终局"
+
+
 def test_child_untried_normal_and_terminal():
     board = board_at_second_occurrence()
     assert board.repeat_count(board.position_key()) == 2
